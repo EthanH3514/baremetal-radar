@@ -112,6 +112,8 @@ def update_inventory(state, provider, offers, filters, timestamp):
     current = {}
     for offer_id, offer in sorted(offers.items()):
         row = asdict(offer)
+        row["nvme_drives_gb"] = list(offer.nvme_drives_gb)
+        row["nvme_raid0_gb"] = offer.nvme_raid0_gb
         row["eligible"] = filters.matches(offer)
         if row["stock"] == "unknown" and offer_id in old:
             row["last_known_stock"] = old[offer_id].get("last_known_stock", old[offer_id]["stock"])

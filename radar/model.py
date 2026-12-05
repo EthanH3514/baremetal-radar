@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+import re
 import tomllib
 
 
@@ -25,6 +26,13 @@ class Offer:
     url: str
     cpu_performance: str | None = None
     tax: str = "未税"
+    nvme_drives_gb: tuple[int, ...] = ()
+
+    @property
+    def nvme_raid0_gb(self) -> int | None:
+        drives = sorted((size for size in self.nvme_drives_gb if size > 0), reverse=True)
+        # A stripe set uses the smallest member's capacity on every selected drive.
+        return max((count * size for count, size in enumerate(drives[1:], start=2)), default=None)
 
 
 def cents(value):
@@ -49,16 +57,26 @@ class Filters:
     min_nvme_gb: int
     cpu_contains: tuple[str, ...]
     datacenters: tuple[str, ...]
+    nvme_raid0: bool = False
+    cpu_models: tuple[str, ...] = ()
 
     def matches(self, offer):
+        storage = offer.nvme_raid0_gb if self.nvme_raid0 else offer.nvme_gb
         return (
             offer.currency == self.currency
             and offer.monthly_cents <= self.max_monthly_cents
             and offer.ram_gib >= self.min_ram_gib
-            and offer.nvme_gb >= self.min_nvme_gb
+            and storage is not None
+            and storage >= self.min_nvme_gb
             and (not self.cpu_contains or any(term in offer.cpu.casefold() for term in self.cpu_contains))
+            and (not self.cpu_models or matches_cpu_model(offer.cpu, self.cpu_models))
             and (not self.datacenters or offer.datacenter.casefold() in self.datacenters)
         )
+
+
+def matches_cpu_model(cpu, models):
+    candidate = " " + " ".join(re.findall(r"[a-z0-9]+", cpu.casefold())) + " "
+    return any(f" {model.casefold().replace('-', ' ')} " in candidate for model in models)
 
 
 def string_list(value):
@@ -78,9 +96,16 @@ def load_config(path: Path):
     max_monthly = cents(rules["max_monthly"])
     if len(currency) != 3 or not currency.isascii() or not currency.isalpha() or max_monthly is None:
         raise ValueError("invalid currency or max_monthly")
+    nvme_raid0 = rules.get("nvme_raid0", False)
+    if type(nvme_raid0) is not bool:
+        raise ValueError("nvme_raid0 must be a boolean")
+    cpu_models = string_list(rules.get("cpu_models", []))
+    if any(not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*", model) for model in cpu_models):
+        raise ValueError("cpu_models must contain model names with spaces or hyphens between tokens")
     filters = Filters(
         currency, max_monthly, *limits,
         string_list(rules["cpu_contains"]), string_list(rules["datacenters"]),
+        nvme_raid0=nvme_raid0, cpu_models=cpu_models,
     )
     zones = string_list(raw["scaleway"]["zones"])
     supported_zones = {"fr-par-1", "fr-par-2", "nl-ams-1", "nl-ams-2", "pl-waw-2", "pl-waw-3"}

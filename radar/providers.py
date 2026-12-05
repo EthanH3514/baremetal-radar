@@ -61,9 +61,10 @@ def hetzner(currency):
                 raise RequestFailed("Hetzner 拍卖报价缺少 IPv4 月价")
             monthly += ip_count * ip_price
         offer_id = stable_id(cpu, hardware["CPU"].get("CoreCount"), ram, memory.get("ecc"), disk_sizes, datacenter)
+        nvme_drives = tuple(disk_sizes.get("nvme", ()))
         offer = Offer(
             id=offer_id, model=f"Server Auction #{raw_id}", cpu=cpu, ram_gib=ram,
-            nvme_gb=sum(disk_sizes.get("nvme", [])), monthly_cents=monthly, currency=currency,
+            nvme_gb=sum(nvme_drives), nvme_drives_gb=nvme_drives, monthly_cents=monthly, currency=currency,
             setup_cents=cents((prices.get("setup") or {}).get(currency)) or 0,
             contract="按小时计费，设月价上限，无最低合约期",
             datacenter=datacenter, stock="available", delivery="通常 1 个工作日内",
@@ -79,6 +80,16 @@ def scaleway_money(money):
     if money is None:
         return None
     return cents(Decimal(int(money.get("units", 0))) + Decimal(int(money.get("nanos", 0))) / 1_000_000_000)
+
+
+def scaleway_memory_gib(memories):
+    total = 0
+    for part in array(memories):
+        capacity = int(part["capacity"])
+        # Some catalog entries encode the nominal GiB rating in decimal bytes.
+        nominal_gib, remainder = divmod(capacity, 1000**3)
+        total += capacity if remainder else nominal_gib * 1024**3
+    return total // 1024**3
 
 
 def scaleway_zone(zone, token):
@@ -129,11 +140,12 @@ def scaleway(zones, token):
             monthly = scaleway_money(money)
             if monthly is None:
                 raise ValueError("monthly offer missing its price")
+            nvme_bytes = sorted(int(disk["capacity"]) for disk in array(row["disks"])
+                                if "nvme" in disk["type"].casefold())
             offer = Offer(
                 id=stable_id(model, zone), model=model, cpu=cpu, cpu_performance="，".join(performance) or None,
-                ram_gib=sum(int(part["capacity"]) for part in array(row["memories"])) // 1024**3,
-                nvme_gb=sum(int(disk["capacity"]) for disk in array(row["disks"])
-                            if "nvme" in disk["type"].casefold()) // 1000**3,
+                ram_gib=scaleway_memory_gib(row["memories"]), nvme_gb=sum(nvme_bytes) // 1000**3,
+                nvme_drives_gb=tuple(capacity // 1000**3 for capacity in nvme_bytes),
                 monthly_cents=monthly, currency=label(money["currency_code"]).upper(),
                 setup_cents=scaleway_money(row.get("fee")), contract="按月计费（标准价）",
                 datacenter=zone, stock=stock, delivery=None,
@@ -220,14 +232,23 @@ def ovh_money(raw):
     return cents(Decimal(int(raw)) / 100_000_000) if raw is not None else None
 
 
-def ovh_nvme(storage, system_storage, details):
-    capacity = sum(int(match[1]) * int(match[2])
-                   for option in (storage, system_storage)
-                   for match in re.finditer(r"(\d+)x(\d+)nvme", option, re.IGNORECASE))
+def ovh_nvme(storage, system_storage, row):
+    drives = []
+    for option, field in ((storage, "storageDisks"), (system_storage, "systemStorageDisks")):
+        sizes = [int(match[2]) for match in re.finditer(r"(\d+)x(\d+)nvme", option, re.IGNORECASE)
+                 for _ in range(int(match[1]))]
+        if not sizes:
+            sizes = [int(group["capacityGB"]) for group in array(row.get(field) or [])
+                     if (group.get("interface") or "").casefold() == "nvme"
+                     for _ in range(int(group["number"]))]
+        drives.extend(sizes)
+    if drives:
+        return sum(drives), tuple(sorted(drives))
+    details = row.get("storageDetails") or {}
     kind = (details.get("type") or "").casefold()
-    if not capacity and "nvme" in kind and not any(other in kind for other in ("sata", "hdd")):
-        return int(details.get("totalGB") or 0)
-    return capacity
+    if "nvme" in kind and not any(other in kind for other in ("sata", "hdd")):
+        return int(details.get("totalGB") or 0), ()
+    return 0, ()
 
 
 def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
@@ -247,7 +268,7 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
         if ram is None:
             match = re.search(r"(?:^|-)ram-(\d+)g", memory)
             ram = int(match[1]) if match else 0
-        nvme_gb = ovh_nvme(storage, system_storage, row.get("storageDetails") or {})
+        nvme_gb, nvme_drives = ovh_nvme(storage, system_storage, row)
         cpu = label(row.get("cpu") or spec.get("model") or "未知")
         performance = []
         if spec.get("cores") and spec.get("threads"):
@@ -280,7 +301,8 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
             offer = Offer(
                 id=stable_id(plan, memory, storage, system_storage, dc), model=label(row["name"]),
                 cpu=cpu, cpu_performance="，".join(performance) or None, ram_gib=int(ram), nvme_gb=nvme_gb,
-                currency=label(currency).upper(), monthly_cents=monthly, setup_cents=ovh_money(setup),
+                nvme_drives_gb=nvme_drives, currency=label(currency).upper(), monthly_cents=monthly,
+                setup_cents=ovh_money(setup),
                 contract=contract, datacenter=dc, stock=stock, delivery=delivery, url=storefront,
             )
             previous = offers.get(offer.id)

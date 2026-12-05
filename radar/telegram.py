@@ -76,10 +76,13 @@ def notification_text(state, notice):
     price = field_text(money(offer["monthly_cents"], currency))
     if kind == "cheaper":
         price = f"{field_text(money(notice['previous_cents'], currency))} → {price}"
+    nvme = f"{field_text(offer['nvme_gb'])} GB"
+    if offer.get("nvme_raid0_gb"):
+        nvme += f" · RAID 0 估算：{field_text(offer['nvme_raid0_gb'])} GB"
     return "\n".join((
         f"【{OFFER_EVENTS[kind]}】{name} · {field_text(offer['model'])}",
         f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(offer['cpu_performance'] or '厂商未公开')}",
-        f"内存：{field_text(offer['ram_gib'])} GiB · NVMe：{field_text(offer['nvme_gb'])} GB",
+        f"内存：{field_text(offer['ram_gib'])} GiB · NVMe：{nvme}",
         f"价格：{price}/月（{field_text(offer['tax'])}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
         f"合同期限：{field_text(offer['contract'] or '未公开，以结账页为准')} · 机房：{field_text(offer['datacenter'])}",
         f"库存：{STOCK_TEXT[offer['stock']]} · 预计交付：{field_text(offer['delivery'] or '厂商未公开')}",

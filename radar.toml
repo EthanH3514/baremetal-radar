@@ -1,9 +1,19 @@
 [filter]
 currency = "EUR"
 max_monthly = 200
-min_ram_gib = 32
-min_nvme_gb = 480
+min_ram_gib = 64
+min_nvme_gb = 1920
+nvme_raid0 = true
 cpu_contains = []
+cpu_models = [
+  "i5-10400", "i5-10400F", "i5-12400", "i7-8700", "i7-9700", "i7-9700K", "i9-9900K",
+  "E-2136", "E-2276G", "E-2288G", "E-2386G", "E-2388G",
+  "Ryzen 5 3600", "Ryzen 5 5600", "Ryzen 5 5600X",
+  "Ryzen 7 3700X", "Ryzen 7 5700X", "Ryzen 7 5800X",
+  "Ryzen 9 3900", "Ryzen 9 3900X", "Ryzen 9 5900X", "Ryzen 9 5950X", "Ryzen 9 9950X",
+  "EPYC 4245P", "EPYC 4344P", "EPYC 4345P", "EPYC 4464P", "EPYC 4465P", "EPYC 4545P",
+  "EPYC 7313", "EPYC 7371", "EPYC 7413", "EPYC 8024P",
+]
 datacenters = []
 
 [scaleway]

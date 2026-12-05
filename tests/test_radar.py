@@ -196,6 +196,32 @@ class StateTests(unittest.TestCase):
         self.assertFalse(RULES.matches(replace(OFFER, nvme_gb=479)))
         self.assertTrue(replace(RULES, datacenters=("gra",), cpu_contains=("ryzen",)).matches(OFFER))
 
+    def test_raid0_requires_two_real_drives_and_uses_stripe_capacity(self):
+        rules = replace(RULES, min_ram_gib=64, min_nvme_gb=1920, nvme_raid0=True)
+        striped = replace(OFFER, nvme_gb=2420, nvme_drives_gb=(960, 500, 960))
+        self.assertEqual(striped.nvme_raid0_gb, 1920)
+        self.assertTrue(rules.matches(striped))
+        self.assertFalse(rules.matches(replace(striped, ram_gib=63)))
+        self.assertFalse(rules.matches(replace(striped, nvme_drives_gb=(1920,))))
+        self.assertFalse(rules.matches(replace(striped, nvme_drives_gb=())))
+        self.assertFalse(rules.matches(replace(striped, nvme_drives_gb=(1920, 500))))
+
+    def test_cpu_model_list_preserves_suffixes_and_accepts_vendor_spelling(self):
+        rules = replace(RULES, cpu_models=("i5-10400", "e-2386g", "ryzen 7 3700x", "ryzen 5 3600"))
+        self.assertTrue(rules.matches(replace(OFFER, cpu="Intel Core i5-10400 @ 2.90 GHz")))
+        self.assertTrue(rules.matches(replace(OFFER, cpu="Intel Xeon-E 2386G 6c / 12t")))
+        self.assertTrue(rules.matches(replace(OFFER, cpu="AMD Ryzen 7 3700X")))
+        self.assertFalse(rules.matches(replace(OFFER, cpu="Intel Core i5-10400T")))
+        self.assertFalse(rules.matches(replace(OFFER, cpu="AMD Ryzen 7 3700")))
+        self.assertFalse(rules.matches(replace(OFFER, cpu="Intel Xeon E5-2620 at 3600 MHz")))
+
+    def test_raid0_is_recorded_for_notifications_and_round_trips(self):
+        self.update(replace(OFFER, nvme_gb=1920, nvme_drives_gb=(960, 960)))
+        row = self.state["inventory"]["ovhcloud"]["sample"]
+        self.assertEqual(row["nvme_drives_gb"], [960, 960])
+        self.assertEqual(row["nvme_raid0_gb"], 1920)
+        self.assertIn("RAID 0 估算：1920 GB", next(telegram.batches(self.state))[1])
+
     def test_initial_then_price_drop_restock_and_requalification(self):
         self.update()
         pending = self.state["pending"]
