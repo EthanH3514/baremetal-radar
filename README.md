@@ -20,6 +20,8 @@
 
 公开仓库使用标准 Linux Runner，GitHub Actions 运行分钟免费。定时按 UTC 的第 03、08、13 分钟等触发，仅在默认分支运行。GitHub 可能延迟调度，高负载时可能丢弃排队任务。公开仓库超过 60 天无活动时，GitHub 可能停用定时工作流，可在 Actions 页面重新启用。 [GitHub Actions 计费](https://docs.github.com/en/actions/concepts/billing-and-usage) · [schedule 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
+私有仓库先做手动验收时，在 **Settings → Secrets and variables → Actions → Variables** 把仓库变量 `BAREMETAL_RADAR_SCHEDULE` 设为 `paused`。定时事件会跳过监控任务，三个手动模式仍可运行。准备启用定时监控时，删除该变量。 [GitHub Actions 变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables)
+
 ## 2. 创建 Telegram Bot 和获取 Chat ID
 
 1. 在 Telegram 打开官方 `@BotFather`，发送 `/newbot`，按提示设置名称和用户名。保存返回的 Bot Token。
@@ -40,7 +42,7 @@
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | `@BotFather` 返回的 Bot Token |
 | `TELEGRAM_CHAT_ID` | 私聊、群聊或频道的数字 ID |
-| `SCALEWAY_SECRET_KEY` | Scaleway Elastic Metal 报价接口使用的 Secret Key。留空时程序尝试匿名请求。如遇 HTTP 401 或 403，请配置此项并重新运行 `check`。 |
+| `SCALEWAY_SECRET_KEY` | Scaleway Elastic Metal 报价接口使用的只读 Secret Key。法国区域的匿名报价请求实测返回 HTTP 401，完整验收三家采集器需要配置此项。 |
 
 Hetzner 和 OVHcloud 使用公开数据源。配置 Scaleway 时，在控制台完成以下步骤。
 
@@ -83,4 +85,4 @@ python -m radar check
 python -m radar check --provider hetzner
 ```
 
-单元测试覆盖三家厂商响应示例、分页和金额转换、筛选、库存事件、消息重试及本地 Git 测试仓库的状态分支。当前开发环境的 Windows 网络沙箱拒绝了直接请求，三家采集器的端到端在线验证仍需在联网环境执行 `check`。真实 Telegram 送达和 GitHub 远程分支更新用上述 Actions 模式验收。
+单元测试覆盖三家厂商响应示例、分页和金额转换、筛选、库存事件、消息重试及本地 Git 测试仓库的状态分支。Hetzner 和 OVHcloud 的公开数据源已用于联网验证。Scaleway 的授权采集、真实 Telegram 送达和远程状态分支更新可用上述 Actions 模式继续验收。
