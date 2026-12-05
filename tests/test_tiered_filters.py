@@ -5,8 +5,10 @@ from pathlib import Path
 import unittest
 
 from radar.__main__ import compare_filters, report
+from radar.cpu import lookup_cpu
 from radar.model import Filters, Offer, load_config
 from radar.state import new_state, update_inventory
+from radar.telegram import batches
 
 
 def offer(model, cpu, monthly, setup=0, *, oid="offer", **changes):
@@ -77,6 +79,69 @@ class TieredFilterTests(unittest.TestCase):
         one_drive = replace(item, nvme_drives_gb=(1920,))
         self.assertEqual(self.filters.rejection_reason(one_drive), "storage")
         self.assertTrue(replace(self.filters, nvme_raid0=False).matches(one_drive))
+
+    def test_performance_tier_overrides_the_historical_group(self):
+        item = offer("Xeon", "Intel Xeon E-2386G", 17000)
+        profile = lookup_cpu(item.cpu)
+        self.assertEqual(profile.tier, "legacy")
+        self.assertEqual(self.filters.cpu_tier(profile), "value")
+        self.assertTrue(self.filters.matches(item))
+        self.assertEqual(replace(self.filters, cpu_thresholds=None).rejection_reason(item), "monthly_legacy")
+
+    def test_decimal_bytes_and_independent_missing_fields(self):
+        item = offer("EPYC", "AMD EPYC 4345P", 19999,
+                     nvme_gb=1921, nvme_drives_gb=(274,) * 7, nvme_drives_bytes=(274_500_000_000,) * 7)
+        self.assertEqual(item.nvme_raid0_gb, 1921)
+        self.assertTrue(self.filters.matches(item))
+        missing = replace(item, currency=None, ram_gib=None, nvme_gb=None, nvme_drives_gb=(),
+                          nvme_drives_bytes=(), bandwidth_mbps=None, tax=None, monthly_cents=None,
+                          setup_cents=None, min_contract_months=None)
+        self.assertIsNone(missing.first_three_months_cents)
+        self.assertEqual(set(self.filters.rejection_reasons(missing)), {
+            "currency_unknown", "ram_unknown", "storage_unknown", "bandwidth_unknown",
+            "tax_unknown", "contract_unknown", "monthly_unknown", "setup_unknown",
+        })
+        self.assertEqual(self.filters.rejection_reason(replace(item, tax="含税")), "tax")
+        self.assertEqual(self.filters.rejection_reasons(replace(item, currency="SGD", monthly_cents=30000)),
+                         ("currency",))
+
+    def test_priority_orders_notifications_and_selectable_offers_do_not_alert(self):
+        base = offer("ADVANCE", "AMD EPYC 4345P", 19999, 19999, delivery="约 72 小时")
+        primary = replace(base, id="z", model="Primary", datacenter="nl-ams-1")
+        secondary = replace(base, id="a", model="Secondary", datacenter="sgp", stock="orderable")
+        selectable = replace(base, id="q", model="Selectable", datacenter="fsn1", stock="selectable")
+        ignored = replace(base, id="x", model="Ignored", datacenter="bhs")
+        state = new_state()
+        items = {item.id: item for item in (primary, secondary, selectable, ignored)}
+        update_inventory(state, "ovhcloud", items, self.filters, "2026-12-06T05:00:00+00:00")
+        keys, message = next(batches(state))
+        self.assertEqual(keys, ["ovhcloud:z", "ovhcloud:a"])
+        self.assertIn("高性能 · PassMark", message)
+        self.assertIn("前三个月预估：799.96 EUR", message)
+        self.assertIn("最低 1 个月", message)
+        self.assertIn("约 72 小时", message)
+        self.assertEqual(self.filters.rejection_reason(ignored), "region")
+
+    def test_missing_quote_fields_and_delivery_status_flaps_do_not_requeue(self):
+        item = offer("EPYC", "AMD EPYC 4345P", 19999, 10000)
+        state = new_state()
+        time = "2026-12-06T05:00:00+00:00"
+        update_inventory(state, "ovhcloud", {item.id: item}, self.filters, time)
+        state["pending"].clear()
+        for row in (replace(item, setup_cents=None), replace(item, stock="orderable"), item):
+            update_inventory(state, "ovhcloud", {item.id: row}, self.filters, time)
+        self.assertFalse(state["pending"])
+
+    def test_diagnostics_count_multiple_reasons_and_print_closest_offer(self):
+        item = offer("Closest", "AMD EPYC 4345P", 25001)
+        other = replace(item, id="other", model="Other", bandwidth_mbps=900)
+        capture = StringIO()
+        with redirect_stdout(capture):
+            report("ovhcloud", {item.id: item, other.id: other}, None, self.filters)
+        output = capture.getvalue()
+        self.assertIn("高性能档月租=2", output)
+        self.assertIn("公网带宽=1", output)
+        self.assertLess(output.index("接近达标 Closest"), output.index("接近达标 Other"))
 
     def test_unknown_cpu_report_and_same_snapshot_comparison(self):
         known = offer("EX63", "Intel Core Ultra 7 265", 13000, oid="known")

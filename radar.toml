@@ -5,11 +5,23 @@ min_nvme_gb = 1920
 nvme_raid0 = true
 min_bandwidth_mbps = 1000
 max_contract_months = 1
-min_single_core = 2301
-min_multi_core = 10756
+require_net_price = true
 cpu_contains = []
 cpu_models = []
 datacenters = []
+region_priority = [["DE", "FR", "NL"], ["EUROPE", "TOKYO", "SINGAPORE", "HONG_KONG"]]
+
+[filter.cpu_thresholds.modern]
+single = 3500
+multi = 26000
+
+[filter.cpu_thresholds.value]
+single = 2500
+multi = 17000
+
+[filter.cpu_thresholds.legacy]
+single = 2301
+multi = 10756
 
 [filter.budgets.modern]
 max_monthly = 250

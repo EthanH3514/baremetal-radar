@@ -1,6 +1,8 @@
 # PassMark PerformanceTest V10 snapshot checked on 2026-12-06.
 # Each processor has [Single Thread Rating, CPU Mark] for one CPU.
 # The source charts cover rows without a dedicated link under benchmark.model_pages.
+# The first three score tables preserve the previous configuration's CPU groups.
+# Current tiered filters classify all rows using the configured PassMark floors.
 
 [benchmark]
 name = "PassMark PerformanceTest V10"
@@ -18,6 +20,22 @@ amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
 "AMD EPYC 4584PX" = "https://www.cpubenchmark.net/cpu.php?id=6075"
 "AMD EPYC 4585PX" = "https://www.cpubenchmark.net/cpu.php?id=6749"
 "AMD EPYC 8224P" = "https://www.cpubenchmark.net/cpu.php?id=5939"
+"AMD EPYC 9124" = "https://www.cpubenchmark.net/cpu.php?id=5451"
+"AMD EPYC 9135" = "https://www.cpubenchmark.net/cpu.php?id=6405"
+"AMD EPYC 9254" = "https://www.cpubenchmark.net/cpu.php?id=5500"
+"AMD EPYC 9255" = "https://www.cpubenchmark.net/cpu.php?id=6692"
+"AMD EPYC 9354" = "https://www.cpubenchmark.net/cpu.php?id=5625"
+"AMD EPYC 9454" = "https://www.cpubenchmark.net/cpu.php?id=5561"
+"AMD EPYC 9554" = "https://www.cpubenchmark.net/cpu.php?id=5304"
+"AMD EPYC 9555" = "https://www.cpubenchmark.net/cpu.php?id=6455"
+"AMD EPYC 9565" = "https://www.cpubenchmark.net/cpu.php?id=6769"
+"AMD EPYC 9654" = "https://www.cpubenchmark.net/cpu.php?id=5088"
+"AMD EPYC 9655" = "https://www.cpubenchmark.net/cpu.php?id=6404"
+"AMD EPYC 9755" = "https://www.cpubenchmark.net/cpu.php?id=6702"
+"AMD EPYC 9965" = "https://www.cpubenchmark.net/cpu.php?id=6323"
+"AMD Ryzen 5 PRO 3600" = "https://www.cpubenchmark.net/cpu.php?id=3495"
+"AMD Ryzen 7 PRO 3700" = "https://www.cpubenchmark.net/cpu.php?id=3564"
+"AMD Ryzen 7 PRO 8700GE" = "https://www.cpubenchmark.net/cpu.php?id=6001"
 "AMD Ryzen 9 3900" = "https://www.cpubenchmark.net/cpu.php?id=3575"
 "AMD Ryzen 9 7950X3D" = "https://www.cpubenchmark.net/cpu.php?id=5234"
 "AMD Ryzen 9 9900X" = "https://www.cpubenchmark.net/cpu.php?id=6171"
@@ -158,3 +176,23 @@ amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
 "AMD EPYC 8024P" = [2366, 20427]
 "AMD EPYC 8224P" = [2341, 46052]
 "AMD EPYC 7232P" = [1782, 17712]
+
+[additional]
+"AMD Ryzen 5 PRO 3600" = [2514, 17236]
+"AMD Ryzen 7 PRO 3700" = [2673, 22645]
+"AMD Ryzen 7 PRO 8700GE" = [3856, 27915]
+"AMD EPYC 9124" = [2613, 42982]
+"AMD EPYC 9135" = [3182, 53274]
+"AMD EPYC 9254" = [2998, 64001]
+"AMD EPYC 9255" = [3667, 75887]
+"AMD EPYC 9354" = [2766, 73240]
+"AMD EPYC 9454" = [2807, 87961]
+"AMD EPYC 9554" = [2782, 102205]
+# PassMark reported one sample each for EPYC 9555 and 9565 when checked.
+"AMD EPYC 9555" = [3759, 133253]
+"AMD EPYC 9565" = [3696, 135221]
+"AMD EPYC 9654" = [2876, 118543]
+"AMD EPYC 9655" = [3847, 156110]
+# PassMark reported four samples for EPYC 9755 and three for 9965 when checked.
+"AMD EPYC 9755" = [3526, 150848]
+"AMD EPYC 9965" = [3176, 160542]

@@ -48,8 +48,9 @@ class ProviderTests(unittest.TestCase):
                          (1000, 0, "server_auction"))
 
         cheaper["IPPrices"].pop("monthly")
-        with self.assertRaises(RequestFailed):
-            providers.hetzner("EUR")
+        offer, = providers.hetzner("EUR").values()
+        self.assertEqual(offer.monthly_cents, 4420)
+        self.assertTrue(offer.url.endswith("?freetext=400"))
 
     def test_scaleway_pagination_capacity_money_and_stock(self):
         row = {
@@ -110,6 +111,11 @@ class ProviderTests(unittest.TestCase):
                                                      "variantCount": 1, "variants": [variant]}]}
             if "/formatted/baremetalServers?" in url:
                 return {"total": 1, "servers": [baremetal]}
+            if "/public/eco?" in url:
+                return {"plans": [{"planCode": row["planCode"], "pricings": [
+                    {"mode": "default", "capacities": ["renew"], "intervalUnit": "month", "interval": 1,
+                     "commitment": 0},
+                ]}]}
             return [stock, {**stock, "storage": "raid-2x2hdd",
                             "datacenters": [{"datacenter": "lon", "availability": "1H-high"}]},
                     {**stock, "planCode": "def"}]
@@ -152,6 +158,8 @@ class ProviderTests(unittest.TestCase):
                 return {"total": 0, "references": []}
             if "/formatted/baremetalServers?" in url:
                 return {"total": 1, "count": 1, "servers": [row]}
+            if "/public/eco?" in url:
+                return {"plans": []}
             return [{**stock, "datacenters": [{"datacenter": dc, "availability": "1H-low"}
                                              for dc in ("gra", "rbx", "lon", "sgp")]},
                     {**stock, "datacenters": [{"datacenter": "gra", "availability": "72H"}]}]

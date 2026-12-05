@@ -1,5 +1,6 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
 import hashlib
 import json
@@ -44,64 +45,129 @@ def unsigned_int(value):
     return None
 
 
+def hetzner_auction_ram(memory):
+    size = unsigned_int(memory.get("Size"))
+    unit = str(memory.get("SizeUnit", "")).casefold()
+    if not size or unit not in {"mb", "mib", "gb", "gib"}:
+        return None
+    # The auction feed also has MiB-sized values with a GB display label.
+    if unit in {"mb", "mib"} or (unit == "gb" and size > 4096 and size % 1024 == 0):
+        size //= 1024
+    return size or None
+
+
+def hetzner_auction_disks(storage):
+    details = storage.get("Details")
+    if not details:
+        return None
+    sizes_by_kind = {}
+    for kind, sizes in details.items():
+        if sizes is None:
+            return None
+        capacities = [unsigned_int(size) for size in array(sizes)]
+        if not all(capacities):
+            return None
+        sizes_by_kind[kind] = sorted(capacities)
+    return sizes_by_kind
+
+
+def hetzner_auction_price(row, currency):
+    prices = row.get("Prices") or {}
+    monthly = cents((prices.get("monthly") or {}).get(currency))
+    setup = cents((prices.get("setup") or {}).get(currency))
+    # Hetzner waives setup for auction servers and their primary IPv4 address.
+    if setup is None:
+        setup = 0
+    ip = row.get("IPPrices")
+    if ip is None:
+        return None, setup
+    amount = unsigned_int(ip.get("Amount"))
+    if amount is None:
+        return None, None
+    if amount == 0:
+        return monthly, setup
+    ip_monthly = cents((ip.get("monthly") or {}).get(currency))
+    ip_setup = cents((ip.get("setup") or {}).get(currency))
+    monthly = monthly + amount * ip_monthly if monthly is not None and ip_monthly is not None else None
+    if ip_setup is None:
+        return monthly, setup if amount == 1 else None
+    return monthly, setup + amount * ip_setup
+
+
 def hetzner(currency):
     offers = {}
     for row in array(get_json(HETZNER_URL)["server"]):
         hardware = row["Hardware"]
-        cpu = label(hardware["CPU"]["Name"])
-        memory = hardware["RAM"]
-        ram = int(memory["Size"])
-        # The feed also has MiB-sized values with a GB display label.
-        if str(memory["SizeUnit"]).upper() in {"MB", "MIB"} or ram > 4096:
-            ram //= 1024
-        disks = hardware["Storage"]["Details"]
-        disk_sizes = {kind: sorted(map(int, array(sizes or []))) for kind, sizes in disks.items()}
+        processor = hardware.get("CPU") or {}
+        cpu_name = processor.get("Name")
+        cpu = label(cpu_name) if isinstance(cpu_name, str) and cpu_name.strip() else "未知型号"
+        memory = hardware.get("RAM") or {}
+        ram = hetzner_auction_ram(memory)
+        disk_sizes = hetzner_auction_disks(hardware.get("Storage") or {})
         datacenter = label(row["Details"]["Datacenter"]["Name"])
         raw_id = int(row["Id"])
-        prices = row["Prices"]
-        monthly = cents(prices["monthly"].get(currency))
-        if monthly is None:
-            if currency in {"EUR", "USD"}:
-                raise RequestFailed("Hetzner 拍卖报价缺少所选币种的月价")
+        monthly, setup = hetzner_auction_price(row, currency)
+        if monthly is None and currency not in {"EUR", "USD"}:
             continue
-        ip = row.get("IPPrices") or {}
-        ip_count = int(ip.get("Amount") or 0)
-        if ip_count:
-            ip_price = cents((ip.get("monthly") or {}).get(currency))
-            if ip_price is None:
-                raise RequestFailed("Hetzner 拍卖报价缺少 IPv4 月价")
-            monthly += ip_count * ip_price
-        offer_id = stable_id(cpu, hardware["CPU"].get("CoreCount"), ram, memory.get("ecc"), disk_sizes, datacenter)
-        nvme_drives = tuple(disk_sizes.get("nvme", ()))
+        if cpu == "未知型号" or ram is None or disk_sizes is None:
+            offer_id = stable_id("auction", raw_id)
+        else:
+            offer_id = stable_id(cpu, processor.get("CoreCount"), ram, memory.get("ecc"), disk_sizes, datacenter)
+        nvme_drives = tuple(disk_sizes.get("nvme", ())) if disk_sizes is not None else ()
         offer = Offer(
             id=offer_id, model=f"Server Auction #{raw_id}", cpu=cpu, ram_gib=ram,
-            nvme_gb=sum(nvme_drives), nvme_drives_gb=nvme_drives, monthly_cents=monthly, currency=currency,
-            setup_cents=cents((prices.get("setup") or {}).get(currency)) or 0,
+            nvme_gb=sum(nvme_drives) if disk_sizes is not None else None, nvme_drives_gb=nvme_drives,
+            monthly_cents=monthly, currency=currency, setup_cents=setup, tax="未税",
             contract="按小时计费，设月价上限，无最低合约期",
             datacenter=datacenter, stock="available", delivery="通常 1 个工作日内",
             url=f"https://www.hetzner.com/sb/?freetext={raw_id}",
             bandwidth_mbps=1000, min_contract_months=0, source="server_auction",
         )
         previous = offers.get(offer_id)
-        if previous is None or (monthly, offer.model) < (previous.monthly_cents, previous.model):
+        if previous is None or (monthly is None, monthly, setup is None, setup, offer.model) < (
+            previous.monthly_cents is None, previous.monthly_cents,
+            previous.setup_cents is None, previous.setup_cents, previous.model,
+        ):
             offers[offer_id] = offer
     return offers
 
 
 def scaleway_money(money):
-    if money is None:
+    if not money or (money.get("units") is None and money.get("nanos") is None):
         return None
-    return cents(Decimal(int(money.get("units", 0))) + Decimal(int(money.get("nanos", 0))) / 1_000_000_000)
+    units = unsigned_int(money.get("units", 0))
+    nanos = unsigned_int(money.get("nanos", 0))
+    if units is None or nanos is None or nanos >= 1_000_000_000:
+        return None
+    return cents(Decimal(units) + Decimal(nanos) / 1_000_000_000)
 
 
 def scaleway_memory_gib(memories):
+    if not memories:
+        return None
     total = 0
     for part in array(memories):
-        capacity = int(part["capacity"])
-        # Some catalog entries encode the nominal GiB rating in decimal bytes.
-        nominal_gib, remainder = divmod(capacity, 1000**3)
-        total += capacity if remainder else nominal_gib * 1024**3
+        capacity = unsigned_int(part.get("capacity"))
+        if not capacity:
+            return None
+        total += capacity
     return total // 1024**3
+
+
+def scaleway_nvme_bytes(disks):
+    if disks is None:
+        return None
+    capacities = []
+    for disk in array(disks):
+        disk_type = disk.get("type")
+        if not isinstance(disk_type, str) or disk_type.strip().casefold() in {"", "unknown", "unknown_type"}:
+            return None
+        if "nvme" in disk_type.casefold():
+            capacity = unsigned_int(disk.get("capacity"))
+            if not capacity:
+                return None
+            capacities.append(capacity)
+    return tuple(sorted(capacities))
 
 
 def scaleway_zone(zone, token):
@@ -136,40 +202,51 @@ def scaleway(zones, token):
             if row["subscription_period"] != "monthly":
                 raise RequestFailed("Scaleway 月付查询返回了其他计费周期")
             model = label(row["name"])
-            cpu_rows = array(row["cpus"])
-            cpu = label(" + ".join(label(spec["name"]) for spec in cpu_rows))
-            cores = sum(int(spec.get("core_count", 0)) for spec in cpu_rows)
-            threads = sum(int(spec.get("thread_count", 0)) for spec in cpu_rows)
-            performance = [f"{cores} 核 / {threads} 线程"] if cores and threads else []
+            cpu_rows = array(row.get("cpus") or [])
+            names = [spec.get("name") for spec in cpu_rows]
+            cpu = "未知型号"
+            if names and all(isinstance(name, str) and name.strip() for name in names):
+                cpu = label(" + ".join(names))
+            cores = [unsigned_int(spec.get("core_count")) for spec in cpu_rows]
+            threads = [unsigned_int(spec.get("thread_count")) for spec in cpu_rows]
+            performance = [f"{sum(cores)} 核 / {sum(threads)} 线程"] if cores and all(cores) and all(threads) else []
             benchmarks = dict.fromkeys(label(spec["benchmark"]) for spec in cpu_rows if spec.get("benchmark"))
             if benchmarks:
                 performance.append(f"厂商基准 {' / '.join(benchmarks)}")
-            raw_stock = row["stock"]
+            raw_stock = row.get("stock")
             stock = {"available": "available", "low": "low", "empty": "unavailable"}.get(raw_stock, "unknown")
             if row.get("enable") is False:
                 stock = "unavailable"
-            money = row["price_per_month"]
+            money = row.get("price_per_month") or {}
+            fee = row.get("fee") or {}
+            raw_currency = money.get("currency_code")
+            currency = raw_currency.upper() if isinstance(raw_currency, str) and raw_currency else None
             monthly = scaleway_money(money)
-            if monthly is None:
-                raise ValueError("monthly offer missing its price")
-            nvme_bytes = sorted(int(disk["capacity"]) for disk in array(row["disks"])
-                                if "nvme" in disk["type"].casefold())
-            bandwidth_bps = unsigned_int(row.get("bandwidth")) or 0
+            fee_currency = fee.get("currency_code")
+            setup = scaleway_money(fee) if isinstance(fee_currency, str) and fee_currency.upper() == currency else None
+            nvme_bytes = scaleway_nvme_bytes(row.get("disks"))
+            bandwidth_bps = unsigned_int(row.get("bandwidth"))
             offer = Offer(
                 id=stable_id(model, zone), model=model, cpu=cpu, cpu_performance="，".join(performance) or None,
-                ram_gib=scaleway_memory_gib(row["memories"]), nvme_gb=sum(nvme_bytes) // 1000**3,
-                nvme_drives_gb=tuple(capacity // 1000**3 for capacity in nvme_bytes),
-                monthly_cents=monthly, currency=label(money["currency_code"]).upper(),
-                setup_cents=scaleway_money(row.get("fee")), contract="按月计费，可随时取消",
+                ram_gib=scaleway_memory_gib(row.get("memories")),
+                nvme_gb=sum(nvme_bytes) // 1000**3 if nvme_bytes is not None else None,
+                nvme_drives_gb=tuple(capacity // 1000**3 for capacity in nvme_bytes or ()),
+                nvme_drives_bytes=nvme_bytes or (),
+                monthly_cents=monthly, currency=currency, tax="未税",
+                setup_cents=setup, contract="按月计费，可随时取消",
                 datacenter=zone, stock=stock, delivery=None,
                 url="https://www.scaleway.com/en/elastic-metal/",
-                bandwidth_mbps=bandwidth_bps // 1_000_000 or None,
+                bandwidth_mbps=bandwidth_bps // 1_000_000 if bandwidth_bps and bandwidth_bps >= 1_000_000 else None,
                 min_contract_months=0, source="elastic_metal",
             )
             if offer.id in offers:
                 raise RequestFailed("Scaleway 同机房型号出现重复报价")
             offers[offer.id] = offer
     return offers
+
+
+OVH_CA_MARKETS = {"ASIA", "AU", "CA", "IN", "QC", "SG", "WE"}
+OVH_LOCALES = {"DE": "de", "FR": "fr", "NL": "nl", "SG": "en-sg"}
 
 
 def ovh_stock(raw):
@@ -180,7 +257,7 @@ def ovh_stock(raw):
             return ("low" if hours[2] == "low" else "available"), "约 1 小时"
         return "orderable", f"约 {hours[1]} 小时"
     return {
-        "unavailable": ("unavailable", None), "comingsoon": ("unavailable", "即将上架"),
+        "unavailable": ("unavailable", None), "comingsoon": ("coming_soon", "即将上架"),
         "available": ("available", None),
     }.get(status, ("unknown", None))
 
@@ -208,6 +285,20 @@ def ovh_config(row, *, eco):
     return (plan, ovh_option(addons, "memory"), ovh_option(addons, "storage"), ovh_option(addons, "systemStorage"))
 
 
+def ovh_catalog_api(subsidiary):
+    return "https://api.ca.ovhcloud.com/v1" if subsidiary in OVH_CA_MARKETS else OVH_URL
+
+
+def ovh_eco_monthly_plans(subsidiary):
+    query = urlencode({"ovhSubsidiary": subsidiary})
+    catalog = get_json(f"{ovh_catalog_api(subsidiary)}/order/catalog/public/eco?{query}", timeout=OVH_TIMEOUT)
+    return {label(plan["planCode"]).lower() for plan in array(catalog["plans"])
+            if any(price["mode"] == "default" and "renew" in array(price["capacities"])
+                   and price["intervalUnit"] == "month" and unsigned_int(price["interval"]) == 1
+                   and unsigned_int(price["commitment"]) == 0
+                   for price in array(plan["pricings"]))}
+
+
 def ovh_catalog_rows(catalog_name, subsidiary):
     eco = catalog_name == "eco"
     options = {"availability": "all", "groupBy": "reference"} if eco else {"mergeGenerations": "false"}
@@ -215,10 +306,11 @@ def ovh_catalog_rows(catalog_name, subsidiary):
     offset = 0
     total = None
     seen = set()
+    api = ovh_catalog_api(subsidiary)
     for _ in range(20):
         query = urlencode({"ovhSubsidiary": subsidiary, "offset": offset, "count": page_size, **options})
-        page = get_json(f"{OVH_URL}/order/catalog/formatted/{catalog_name}?{query}", timeout=OVH_TIMEOUT)
-        rows = array(page.get("references" if eco else "servers", []))
+        page = get_json(f"{api}/order/catalog/formatted/{catalog_name}?{query}", timeout=OVH_TIMEOUT)
+        rows = array(page["references" if eco else "servers"])
         reported_total = int(page["total"])
         if total is not None and reported_total != total:
             break
@@ -232,7 +324,7 @@ def ovh_catalog_rows(catalog_name, subsidiary):
                 raise RequestFailed("OVHcloud 定价目录分页返回重复配置")
             seen.add(key)
             if eco:
-                variants = array(row.get("variants", []))
+                variants = array(row["variants"])
                 if len(variants) != int(row["variantCount"]):
                     raise RequestFailed("OVHcloud Eco 型号的配置列表不完整")
                 yield from variants
@@ -244,7 +336,12 @@ def ovh_catalog_rows(catalog_name, subsidiary):
 
 
 def ovh_money(raw):
-    return cents(Decimal(int(raw)) / 100_000_000) if raw is not None else None
+    if raw is None:
+        return None
+    amount = unsigned_int(raw)
+    if amount is None:
+        raise ValueError("expected a nonnegative OVHcloud price")
+    return cents(Decimal(amount) / 100_000_000)
 
 
 def ovh_bandwidth(fields):
@@ -277,18 +374,18 @@ def ovh_included_bandwidth(row, regional, datacenter, *, eco):
     return minimum
 
 
-def ovh_offer_terms(row, price):
+def ovh_offer_terms(row, price, *, monthly_plan=False):
     promotion = price.get("promotion") or {}
     monthly = price.get("monthly")
     standard_monthly = monthly is not None
-    minimum = unsigned_int(price.get("minCommitment", row.get("minCommitment", 0)))
-    if not standard_monthly:
+    minimum = unsigned_int(price.get("minCommitment", row.get("minCommitment", 0 if monthly_plan else None)))
+    if not standard_monthly and promotion.get("discountedMonthly") is not None:
         monthly = promotion.get("discountedMonthly")
         promotion_minimum = unsigned_int(promotion.get("minimumDuration"))
         minimum = max(minimum or 0, promotion_minimum or 0) or None
     # OVH's no-commitment option renews month to month.
     months = max(1, minimum) if minimum is not None else None
-    standard_monthly = standard_monthly and (months is None or months == 1)
+    standard_monthly = standard_monthly and months == 1
     setup = price.get("setup")
     if setup is None:
         setup = (price.get("setupPromotion") or {}).get("originalSetup")
@@ -297,24 +394,37 @@ def ovh_offer_terms(row, price):
 
 def ovh_nvme(storage, system_storage, row):
     drives = []
+    interfaces = []
     for option, field in ((storage, "storageDisks"), (system_storage, "systemStorageDisks")):
         sizes = [int(match[2]) for match in re.finditer(r"(\d+)x(\d+)nvme", option, re.IGNORECASE)
                  for _ in range(int(match[1]))]
         if not sizes:
-            sizes = [int(group["capacityGB"]) for group in array(row.get(field) or [])
-                     if (group.get("interface") or "").casefold() == "nvme"
-                     for _ in range(int(group["number"]))]
+            groups = array(row.get(field) or [])
+            interfaces.extend((group.get("interface") or "").casefold() for group in groups)
+            for group in groups:
+                if (group.get("interface") or "").casefold() == "nvme":
+                    capacity = unsigned_int(group.get("capacityGB"))
+                    count = unsigned_int(group.get("number"))
+                    if not capacity or not count:
+                        return None, ()
+                    sizes.extend([capacity] * count)
         drives.extend(sizes)
     if drives:
         return sum(drives), tuple(sorted(drives))
     details = row.get("storageDetails") or {}
     kind = (details.get("type") or "").casefold()
     if "nvme" in kind and not any(other in kind for other in ("sata", "hdd")):
-        return int(details.get("totalGB") or 0), ()
-    return 0, ()
+        return unsigned_int(details.get("totalGB")), ()
+    descriptions = f"{kind} {storage} {system_storage}"
+    if "nvme" not in descriptions and (
+        (interfaces and all(interface in {"hdd", "sas", "sata"} for interface in interfaces))
+        or any(kind_name in descriptions for kind_name in ("hdd", "sas", "sata"))
+    ):
+        return 0, ()
+    return None, ()
 
 
-def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
+def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco, market=None, monthly_plans=()):
     offers = {}
     for row in rows:
         # Eco expands paid network options into separate prices for the same hardware.
@@ -334,7 +444,7 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
         ram = (row.get("ramDetails") or {}).get("sizeGB")
         if ram is None:
             match = re.search(r"(?:^|-)ram-(\d+)g", memory)
-            ram = int(match[1]) if match else 0
+            ram = int(match[1]) if match else None
         nvme_gb, nvme_drives = ovh_nvme(storage, system_storage, row)
         cpu = label(row.get("cpu") or spec.get("model") or "未知")
         performance = []
@@ -347,20 +457,22 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
         catalog_sites.update(dc.casefold() for dc in (row.get("datacenters") or []))
         catalog_sites.update(dc.casefold() for dc in (row.get("availabilityByDatacenter") or {}))
         default = row.get("price") or {}
-        for dc, status in stock_by_config[config].items():
-            if dc not in catalog_sites:
-                continue
+        for dc in sorted(catalog_sites):
+            status = stock_by_config[config].get(dc, "unknown")
             regional = catalog_prices.get(dc) or {}
             if regional.get("planCode") and regional["planCode"].lower() != plan:
                 continue
-            regional_promotion = (regional.get("promotion") or {}).get("discountedMonthly")
-            price = regional if regional.get("monthly") is not None or regional_promotion is not None else default
+            price = regional or default
             if price.get("planCode") and price["planCode"].lower() != plan:
                 continue
-            currency = price.get("currency") or default.get("currency")
-            monthly, setup, months, standard_monthly = ovh_offer_terms(row, price)
-            if monthly is None or not currency:
-                continue
+            currency = price.get("currency", default.get("currency"))
+            monthly, setup, months, standard_monthly = ovh_offer_terms(row, price, monthly_plan=plan in monthly_plans)
+            tax = "未税" if monthly is not None else None
+            if monthly is None and price.get("monthlyVat") is not None:
+                monthly = ovh_money(price["monthlyVat"])
+                setup = ovh_money(price.get("setupVat"))
+                tax = "含税"
+                standard_monthly = months == 1
             bandwidth = ovh_included_bandwidth(row, regional, dc, eco=eco)
             contract = f"最低 {months} 个月" if months is not None else None
             if months == 1:
@@ -368,16 +480,24 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
             stock, delivery = ovh_stock(status)
             offer = Offer(
                 id=stable_id(plan, memory, storage, system_storage, dc), model=label(row["name"]),
-                cpu=cpu, cpu_performance="，".join(performance) or None, ram_gib=int(ram), nvme_gb=nvme_gb,
-                nvme_drives_gb=nvme_drives, currency=label(currency).upper(), monthly_cents=monthly,
-                setup_cents=setup,
+                cpu=cpu, cpu_performance="，".join(performance) or None,
+                ram_gib=int(ram) if ram is not None else None, nvme_gb=nvme_gb,
+                nvme_drives_gb=nvme_drives, currency=label(currency).upper() if currency else None,
+                monthly_cents=monthly, setup_cents=setup, tax=tax,
                 contract=contract, datacenter=dc, stock=stock, delivery=delivery, url=storefront,
                 bandwidth_mbps=bandwidth, min_contract_months=months, standard_monthly=standard_monthly,
-                source="eco" if eco else "bare_metal",
+                source="eco" if eco else "bare_metal", market=market,
             )
             previous = offers.get(offer.id)
-            if previous is None or (not offer.standard_monthly, offer.monthly_cents) < (
-                not previous.standard_monthly, previous.monthly_cents
+            if previous is None:
+                offers[offer.id] = offer
+                continue
+            rank = (not offer.standard_monthly, offer.currency is None, offer.monthly_cents is None, offer.tax != "未税")
+            previous_rank = (not previous.standard_monthly, previous.currency is None, previous.monthly_cents is None,
+                             previous.tax != "未税")
+            if rank < previous_rank or (
+                rank == previous_rank and offer.currency is not None and offer.currency == previous.currency
+                and offer.monthly_cents is not None and offer.monthly_cents < previous.monthly_cents
             ):
                 offers[offer.id] = offer
     return offers
@@ -413,15 +533,48 @@ def ovh_stock_index(availability):
 
 
 def ovhcloud(subsidiary):
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    markets = (subsidiary,) if isinstance(subsidiary, str) else subsidiary
+    markets = tuple(dict.fromkeys(market.strip().upper() for market in markets))
+    catalogs = ("eco", "baremetalServers")
+    with ThreadPoolExecutor(max_workers=min(5, 1 + 3 * len(markets))) as pool:
         availability = pool.submit(get_json, f"{OVH_URL}/dedicated/server/datacenter/availabilities", timeout=OVH_TIMEOUT)
-        eco_catalog = pool.submit(list, ovh_catalog_rows("eco", subsidiary))
-        baremetal_catalog = pool.submit(list, ovh_catalog_rows("baremetalServers", subsidiary))
-        stock, plan_suffixes = ovh_stock_index(availability.result())
-        eco_rows, baremetal_rows = eco_catalog.result(), baremetal_catalog.result()
-    locale = "fr" if subsidiary == "FR" else "en"
-    offers = ovh_offers(eco_rows, stock, plan_suffixes, f"https://eco.ovhcloud.com/{locale}/", eco=True)
-    offers.update(ovh_offers(baremetal_rows, stock, plan_suffixes, f"https://www.ovhcloud.com/{locale}/bare-metal/", eco=False))
-    if not offers:
-        raise RequestFailed("OVHcloud 库存与定价目录未匹配到可解析的配置")
+        futures = {(market, catalog): pool.submit(list, ovh_catalog_rows(catalog, market))
+                   for market in markets for catalog in catalogs}
+        futures.update({(market, "eco 合约"): pool.submit(ovh_eco_monthly_plans, market) for market in markets})
+        try:
+            stock, plan_suffixes = ovh_stock_index(availability.result())
+        except RequestFailed as error:
+            raise RequestFailed(f"OVHcloud 库存：{error}", status=error.status) from error
+        if not stock:
+            raise RequestFailed("OVHcloud 库存未返回可解析的配置")
+        rows = {}
+        for (market, catalog), future in futures.items():
+            try:
+                rows[market, catalog] = future.result()
+            except RequestFailed as error:
+                raise RequestFailed(f"OVHcloud {market} {catalog} 定价目录：{error}", status=error.status) from error
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
+                raise RequestFailed(f"OVHcloud {market} {catalog} 定价目录格式异常") from error
+
+    offers = {}
+    seen_quotes = set()
+    for market in markets:
+        locale = OVH_LOCALES.get(market, "en")
+        market_offers = ovh_offers(rows[market, "eco"], stock, plan_suffixes,
+                                   f"https://eco.ovhcloud.com/{locale}/", eco=True, market=market,
+                                   monthly_plans=rows[market, "eco 合约"])
+        market_offers.update(ovh_offers(rows[market, "baremetalServers"], stock, plan_suffixes,
+                                        f"https://www.ovhcloud.com/{locale}/bare-metal/", eco=False, market=market))
+        if not market_offers:
+            raise RequestFailed(f"OVHcloud {market} 库存与定价目录未匹配到可解析的配置")
+        for offer in market_offers.values():
+            quote = offer.id, offer.currency
+            if quote in seen_quotes:
+                continue
+            seen_quotes.add(quote)
+            # The first subsidiary keeps its existing inventory IDs. Secondary
+            # prices have their own history so market changes cannot look like discounts.
+            if market != markets[0]:
+                offer = replace(offer, id=stable_id(offer.id, market))
+            offers[offer.id] = offer
     return offers

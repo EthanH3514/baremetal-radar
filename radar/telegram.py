@@ -3,10 +3,9 @@ import re
 import time
 
 from .http import RequestFailed, json_request
-from .model import AVAILABLE, PROVIDERS, TIER_NAMES
+from .model import AVAILABLE, PROVIDERS, REGIONS, STOCK_TEXT, TIER_NAMES
 
 
-STOCK_TEXT = {"available": "有库存", "low": "少量库存", "orderable": "可订购，需等待交付"}
 OFFER_EVENTS = {"initial": "首次扫描", "new": "新增符合条件", "restock": "补货", "cheaper": "价格下降"}
 MESSAGE_LIMIT = 3800
 FIELD_LIMIT = 256
@@ -47,7 +46,7 @@ class Telegram:
 
 
 def money(value, currency):
-    return f"{value // 100}.{value % 100:02d} {currency}" if value is not None else "未公开"
+    return f"{value // 100}.{value % 100:02d} {currency or '币种未公开'}" if value is not None else "未公开"
 
 
 def field_text(value):
@@ -90,13 +89,17 @@ def notification_text(state, notice):
     terms = f"最低 {contract} 个月" if contract else "无固定最低合约期"
     if contract is None:
         terms = offer['contract'] or '未公开，以结账页为准'
+    region = REGIONS.get(offer.get("region"))
+    site = f"{region} · {offer['datacenter']}" if region else offer["datacenter"]
+    if offer.get("market"):
+        site += f" · 销售站 {offer['market']}"
     return "\n".join((
         f"【{OFFER_EVENTS[kind]}】{name} · {field_text(offer['model'])}",
         f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(performance)}",
         f"内存：{field_text(offer['ram_gib'])} GiB · NVMe：{nvme}",
         f"公网带宽：{bandwidth}",
-        f"价格：{price}/月（{field_text(offer['tax'])}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
-        f"前三个月预估：{total} · 合同期限：{field_text(terms)} · 机房：{field_text(offer['datacenter'])}",
+        f"价格：{price}/月（{field_text(offer['tax'] or '税费待确认')}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
+        f"前三个月预估：{total} · 合同期限：{field_text(terms)} · 机房：{field_text(site)}",
         f"库存：{STOCK_TEXT[offer['stock']]} · 预计交付：{field_text(offer['delivery'] or '厂商未公开')}",
         f"官方购买入口：{field_text(offer['url'])}",
     ))
@@ -106,7 +109,15 @@ def batches(state):
     parts = []
     keys = []
     size = 0
-    pending = sorted(state["pending"].items(), key=lambda item: ("offer" in item[1], item[1]["id"]))
+    def priority(item):
+        notice = item[1]
+        if "offer" not in notice:
+            return -1, notice["id"]
+        row = state["inventory"][notice["provider"]][notice["offer"]]
+        rank = row.get("region_priority")
+        return rank if rank is not None else 2, notice["id"]
+
+    pending = sorted(state["pending"].items(), key=priority)
     for key, notice in pending:
         text = notification_text(state, notice)
         if text is None:

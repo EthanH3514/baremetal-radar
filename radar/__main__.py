@@ -15,9 +15,22 @@ from . import providers
 from .cpu import lookup_cpu, normalize_cpu
 from .hetzner_regular import hetzner_regular
 from .http import RequestFailed
-from .model import AVAILABLE, PROVIDERS, load_config
+from .model import AVAILABLE, PROVIDERS, REGIONS, STOCK_TEXT, datacenter_region, load_config
 from .state import DELIVERY_LIMIT, StateBranch, now_utc, provider_failed, should_save, trim_history, update_inventory
 from .telegram import Telegram, batches, money, telegram_request
+
+
+FILTER_TEXT = {
+    "region": "地区范围", "datacenter": "指定机房", "currency": "币种", "currency_unknown": "币种待确认",
+    "ram": "内存", "ram_unknown": "内存待确认", "storage": "NVMe 容量",
+    "storage_unknown": "NVMe 规格待确认", "bandwidth": "公网带宽", "bandwidth_unknown": "公网带宽待确认",
+    "cpu_unknown": "CPU 待收录", "cpu_performance": "CPU 跑分", "cpu_contains": "CPU 模糊匹配",
+    "cpu_model": "CPU 精确匹配", "nonstandard_price": "非常规月价", "tax": "税费口径",
+    "tax_unknown": "税费待确认", "contract": "最低合同期", "contract_unknown": "最低合同期待确认",
+    "monthly": "月租", "monthly_modern": "高性能档月租", "monthly_value": "均衡档月租",
+    "monthly_legacy": "基础档月租", "monthly_unknown": "月租待确认", "setup": "安装费",
+    "setup_unknown": "安装费待确认", "three_months": "前三个月成本", "stock_selectable": "页面可选，库存待确认",
+}
 
 
 def collect(config, only=None):
@@ -43,31 +56,108 @@ def collect(config, only=None):
                 yield key, offers, None
 
 
+def near_misses(assessed, filters, limit=3):
+    candidates = []
+    for offer, reasons in assessed:
+        if not reasons or set(reasons) & {"region", "datacenter", "currency", "currency_unknown"}:
+            continue
+        profile = lookup_cpu(offer.cpu)
+        tier = filters.cpu_tier(profile)
+        budget = filters.budgets.get(tier) if filters.budgets else None
+        storage = offer.nvme_raid0_gb if filters.nvme_raid0 else offer.nvme_gb
+        minimums = {
+            "ram": (offer.ram_gib, filters.min_ram_gib),
+            "storage": (storage, filters.min_nvme_gb),
+            "bandwidth": (offer.bandwidth_mbps, filters.min_bandwidth_mbps),
+        }
+        maximums = {
+            "contract": (offer.min_contract_months, filters.max_contract_months),
+            "monthly": (offer.monthly_cents, filters.max_monthly_cents),
+        }
+        if budget:
+            maximums.update({
+                f"monthly_{tier}": (offer.monthly_cents, budget.max_monthly_cents),
+                "setup": (offer.setup_cents, budget.max_setup_cents),
+                "three_months": (offer.first_three_months_cents, budget.max_three_months_cents),
+            })
+        gap = 0.0
+        for reason in reasons:
+            if reason in minimums:
+                actual, required = minimums[reason]
+                actual = actual if actual is not None else 0  # A known single disk cannot form RAID 0.
+                gap += (required - actual) / max(required, 1)
+            elif reason in maximums:
+                actual, cap = maximums[reason]
+                gap += (actual - cap) / max(cap, 1)
+            elif reason == "cpu_performance":
+                floors = filters.cpu_thresholds["legacy"] if filters.cpu_thresholds else (
+                    filters.min_single_core, filters.min_multi_core
+                )
+                gap += max((floor - score) / max(floor, 1)
+                           for floor, score in zip(floors, (profile.single_core, profile.multi_core)))
+            else:
+                gap += 1
+        price_rank = offer.monthly_cents if offer.monthly_cents is not None else float("inf")
+        rank = (len(reasons), gap, filters.priority_for(offer.datacenter), price_rank, offer.model, offer.datacenter)
+        candidates.append((rank, offer, reasons))
+    shown = set()
+    for _, offer, reasons in sorted(candidates, key=lambda item: item[0]):
+        group = (offer.model, offer.cpu, offer.monthly_cents, reasons)
+        if group not in shown:
+            shown.add(group)
+            yield offer, reasons
+        if len(shown) == limit:
+            break
+
+
 def report(provider, offers, error, filters):
     name = PROVIDERS[provider]
     if error:
         print(f"{name}：采集失败（{error}）", file=sys.stderr, flush=True)
         return
-    available = sum(offer.stock in AVAILABLE for offer in offers.values())
-    matched = [offer for offer in offers.values() if offer.stock in AVAILABLE and filters.matches(offer)]
-    print(f"{name}：已解析 {len(offers)} 项，可订购 {available} 项，符合条件且可订购 {len(matched)} 项", flush=True)
+    stocks = Counter(offer.stock for offer in offers.values())
+    assessed = [(offer, filters.rejection_reasons(offer)) for offer in offers.values()
+                if offer.stock in AVAILABLE or offer.stock == "selectable"]
+    matched = [offer for offer, reasons in assessed if offer.stock in AVAILABLE and not reasons]
+    totals = "、".join(f"{label} {stocks[code]}" for code, label in STOCK_TEXT.items() if stocks[code])
+    print(f"{name}：已解析 {len(offers)} 项，符合条件且可订购 {len(matched)} 项（{totals or '无报价'}）", flush=True)
+    screened = Counter(reason for _, reasons in assessed for reason in reasons)
+    if assessed:
+        totals = "、".join(f"{FILTER_TEXT[reason]}={count}" for reason, count in screened.most_common())
+        print(f"{name}：筛选诊断 {len(assessed)} 项（可订购或页面可选，单项可同时触发多个条件）"
+              f"，{totals or '均满足配置条件'}", flush=True)
+    by_region = Counter(datacenter_region(offer.datacenter) for offer in matched)
+    if by_region:
+        print(f"{name} 符合条件地区：" + "、".join(
+            f"{label}×{by_region[region]}" for region, label in REGIONS.items() if by_region[region]
+        ) + (f"、其他×{by_region[None]}" if by_region[None] else ""), flush=True)
     if provider == "ovhcloud" and matched:
         models = Counter(offer.model for offer in matched)
         print(f"{name} 符合条件型号：" + "、".join(f"{model}×{count}" for model, count in sorted(models.items())),
               flush=True)
-    unverified = sum(offer.stock == "unknown" and filters.matches(offer) for offer in offers.values())
+    unverified = sum(offer.stock == "selectable" and not reasons for offer, reasons in assessed)
+    unverified += sum(offer.stock == "unknown" and filters.matches(offer) for offer in offers.values())
     if unverified:
         print(f"{name}：{unverified} 项符合筛选条件，库存待确认", flush=True)
-    if provider == "hetzner_standard":
-        first_quotes = {}
-        for offer in sorted(offers.values(), key=lambda row: (row.monthly_cents, row.datacenter)):
-            first_quotes.setdefault(offer.model, offer)
-        for offer in first_quotes.values():
-            profile = lookup_cpu(offer.cpu)
-            reason = filters.rejection_reason(offer) or "eligible"
-            print(f"标准报价 {offer.model} · {offer.datacenter}：{money(offer.monthly_cents, offer.currency)}/月，"
-                  f"安装费 {money(offer.setup_cents, offer.currency)}，"
-                  f"CPU {profile.model if profile else offer.cpu}，筛选={reason}，库存={offer.stock}", flush=True)
+    candidates = ((offer, (*reasons, "stock_selectable") if offer.stock == "selectable" else reasons)
+                  for offer, reasons in assessed)
+    for offer, reasons in near_misses(candidates, filters):
+        profile = lookup_cpu(offer.cpu)
+        cpu = profile.model if profile else offer.cpu
+        storage = offer.nvme_raid0_gb if filters.nvme_raid0 else offer.nvme_gb
+        ram = f"{offer.ram_gib} GiB" if offer.ram_gib is not None else "内存待确认"
+        disk = f"{'RAID 0' if filters.nvme_raid0 else 'NVMe'} {storage} GB" if storage is not None else "容量未确认"
+        if storage is None and "storage" in reasons:
+            disk = f"NVMe {offer.nvme_gb} GB，无法组成 RAID 0"
+        bandwidth = f"{offer.bandwidth_mbps} Mbps" if offer.bandwidth_mbps is not None else "带宽待确认"
+        term = f"最低 {offer.min_contract_months} 个月" if offer.min_contract_months is not None else "合同期待确认"
+        labels = "、".join(FILTER_TEXT[reason] for reason in reasons)
+        print(f"{name} 接近达标 {offer.model} · {offer.datacenter} · {cpu}："
+              f"{money(offer.monthly_cents, offer.currency)}/月（{offer.tax or '税费待确认'}），"
+              f"安装费 {money(offer.setup_cents, offer.currency)}，"
+              f"前三个月 {money(offer.first_three_months_cents, offer.currency)}，"
+              f"{ram} · {disk} · {bandwidth} · {term}，{STOCK_TEXT.get(offer.stock, offer.stock)}，"
+              f"差距（{labels}）", flush=True)
     if filters.uses_cpu_database:
         unknown = Counter(normalize_cpu(offer.cpu) or "未知型号" for offer in offers.values() if lookup_cpu(offer.cpu) is None)
         if unknown:

@@ -67,28 +67,29 @@ class HetznerRegularTests(unittest.TestCase):
             }},
         }
 
-    def test_joins_exact_prices_and_storefront_orderability(self):
+    def test_joins_exact_prices_and_storefront_selectability(self):
         with patch("radar.hetzner_regular.get_json", side_effect=self.feeds.__getitem__):
             offers = hetzner_regular("EUR")
         self.assertEqual({offer.model for offer in offers.values()}, {"EX63-1", "AX102-1"})
         ex63 = offers["standard:robot_1729:fsn1"]
         self.assertEqual((ex63.ram_gib, ex63.nvme_gb, ex63.nvme_drives_gb), (64, 2000, (1000, 1000)))
         self.assertEqual((ex63.monthly_cents, ex63.setup_cents, ex63.currency), (14730, 7400, "EUR"))
-        self.assertEqual((ex63.stock, ex63.delivery, ex63.source), ("orderable", None, "hetzner_standard"))
+        self.assertEqual((ex63.stock, ex63.delivery, ex63.source), ("selectable", None, "hetzner_standard"))
         self.assertEqual((ex63.bandwidth_mbps, ex63.min_contract_months), (1000, 0))
         self.assertTrue(ex63.standard_monthly)
         ax102 = offers["standard:robot_1721:fsn1"]
         self.assertEqual((ax102.monthly_cents, ax102.nvme_drives_gb), (25730, (1920, 1920)))
         self.assertEqual(ax102.stock, "unknown")
-        self.assertTrue(all(offer.datacenter == "fsn1" for offer in offers.values()))
+        self.assertEqual(offers["standard:robot_1729:hel1"].stock, "unavailable")
+        self.assertNotIn("standard:robot_1721:hel1", offers)
 
     def test_preserves_native_currency_and_unknown_setup(self):
         with patch("radar.hetzner_regular.get_json", side_effect=self.feeds.__getitem__):
             offers = hetzner_regular("USD")
-        self.assertEqual(list(offers), ["standard:robot_1729:fsn1"])
         ex63 = offers["standard:robot_1729:fsn1"]
         self.assertEqual((ex63.monthly_cents, ex63.setup_cents, ex63.currency), (16690, None, "USD"))
-        self.assertIsNone(ex63.min_contract_months)
+        self.assertEqual(ex63.min_contract_months, 0)
+        self.assertIsNone(offers["standard:robot_1721:fsn1"].monthly_cents)
 
     def test_known_product_disabled_in_a_location(self):
         self.feeds[HETZNER_AVAILABILITY]["1721"] = ["HEL1"]

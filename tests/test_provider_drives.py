@@ -22,7 +22,7 @@ class ProviderDriveTests(unittest.TestCase):
         self.assertEqual(offer.nvme_drives_gb, (960, 1024))
         self.assertEqual(offer.nvme_gb, 1984)
 
-    def test_scaleway_preserves_raw_total_and_normalizes_memory_per_module(self):
+    def test_scaleway_preserves_raw_total_and_converts_memory_bytes(self):
         row = {
             "id": "first", "name": "EM-B", "stock": "available", "subscription_period": "monthly",
             "price_per_month": {"currency_code": "EUR", "units": "149"},
@@ -36,7 +36,7 @@ class ProviderDriveTests(unittest.TestCase):
         with patch("radar.providers.get_json", return_value=data):
             offer, = providers.scaleway(("fr-par-1",), "").values()
 
-        self.assertEqual(offer.ram_gib, 64)
+        self.assertEqual(offer.ram_gib, 61)
         self.assertEqual(offer.nvme_drives_gb, (960, 1024))
         self.assertEqual(offer.nvme_gb, 1985)
 

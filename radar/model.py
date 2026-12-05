@@ -4,14 +4,38 @@ from pathlib import Path
 import re
 import tomllib
 
-from .cpu import lookup_cpu, normalize_cpu
+from .cpu import CPU_TIERS, classify_cpu, lookup_cpu, normalize_cpu
 
 
 AVAILABLE = {"available", "low", "orderable"}
+UNCONFIRMED = {"unknown", "selectable"}
 PROVIDERS = {"hetzner": "Hetzner 拍卖", "hetzner_standard": "Hetzner 标准机型",
              "scaleway": "Scaleway", "ovhcloud": "OVHcloud"}
-CPU_TIERS = ("modern", "value", "legacy")
-TIER_NAMES = {"modern": "现代高性能", "value": "高性价比", "legacy": "老款"}
+TIER_NAMES = {"modern": "高性能", "value": "均衡性能", "legacy": "基础性能"}
+REGIONS = {
+    "de": "德国", "fr": "法国", "nl": "荷兰", "europe": "欧洲其他地区",
+    "tokyo": "东京", "singapore": "新加坡", "hong_kong": "香港",
+}
+REGION_PREFIXES = {
+    "de": ("de-", "fsn", "nbg", "fra", "lim"),
+    "fr": ("fr-", "gra", "rbx", "sbg", "eu-west-par", "par"),
+    "nl": ("nl-", "ams"),
+    "europe": ("pl-", "waw", "fi-", "hel", "gb-", "uk-", "lon", "eri", "it-", "mil", "eu-south-mil",
+               "es-", "be-", "ch-", "pt-", "se-", "no-", "dk-", "at-", "ie-", "cz-", "gr-"),
+    "tokyo": ("tyo", "nrt", "jp-tyo", "ap-northeast-tyo", "tokyo"),
+    "singapore": ("sgp", "sg-", "ap-southeast-sgp", "singapore"),
+    "hong_kong": ("hkg", "hk-", "ap-east-hkg", "hong-kong"),
+}
+STOCK_TEXT = {
+    "available": "有库存", "low": "少量库存", "orderable": "可订购，需等待交付",
+    "selectable": "页面可选，库存待确认", "unavailable": "缺货",
+    "coming_soon": "即将上架", "unknown": "库存待确认",
+}
+
+
+def datacenter_region(datacenter: str) -> str | None:
+    code = datacenter.casefold().replace("_", "-")
+    return next((region for region, sites in REGION_PREFIXES.items() if code == region or code.startswith(sites)), None)
 
 
 @dataclass(frozen=True)
@@ -19,10 +43,10 @@ class Offer:
     id: str
     model: str
     cpu: str
-    ram_gib: int
-    nvme_gb: int
-    monthly_cents: int
-    currency: str
+    ram_gib: int | None
+    nvme_gb: int | None
+    monthly_cents: int | None
+    currency: str | None
     setup_cents: int | None
     contract: str | None
     datacenter: str
@@ -30,22 +54,26 @@ class Offer:
     delivery: str | None
     url: str
     cpu_performance: str | None = None
-    tax: str = "未税"
+    tax: str | None = "未税"
     nvme_drives_gb: tuple[int, ...] = ()
     bandwidth_mbps: int | None = None
     min_contract_months: int | None = None
     standard_monthly: bool = True
     source: str | None = None
+    market: str | None = None
+    nvme_drives_bytes: tuple[int, ...] = ()
 
     @property
     def nvme_raid0_gb(self) -> int | None:
-        drives = sorted((size for size in self.nvme_drives_gb if size > 0), reverse=True)
+        scale = 1_000_000_000 if self.nvme_drives_bytes else 1
+        capacities = self.nvme_drives_bytes or self.nvme_drives_gb
+        drives = sorted((size for size in capacities if size > 0), reverse=True)
         # A stripe set uses the smallest member's capacity on every selected drive.
-        return max((count * size for count, size in enumerate(drives[1:], start=2)), default=None)
+        return max((count * size // scale for count, size in enumerate(drives[1:], start=2)), default=None)
 
     @property
     def first_three_months_cents(self) -> int | None:
-        if not self.standard_monthly or self.setup_cents is None:
+        if not self.standard_monthly or self.setup_cents is None or self.monthly_cents is None:
             return None
         return 3 * self.monthly_cents + self.setup_cents
 
@@ -86,65 +114,104 @@ class Filters:
     min_single_core: int = 0
     min_multi_core: int = 0
     budgets: dict[str, TierBudget] | None = None
+    cpu_thresholds: dict[str, tuple[int, int]] | None = None
+    region_priority: tuple[tuple[str, ...], ...] = ()
+    require_net_price: bool = False
 
     @property
     def uses_cpu_database(self) -> bool:
-        return bool(self.budgets or self.min_single_core or self.min_multi_core)
+        return bool(self.budgets or self.cpu_thresholds or self.min_single_core or self.min_multi_core)
 
-    def rejection_reason(self, offer: Offer) -> str | None:
-        if offer.currency != self.currency:
-            return "currency"
+    def cpu_tier(self, profile) -> str | None:
+        if profile is None:
+            return None
+        if self.cpu_thresholds is not None:
+            return classify_cpu(profile.single_core, profile.multi_core, self.cpu_thresholds)
+        if profile.single_core >= self.min_single_core and profile.multi_core >= self.min_multi_core:
+            return profile.tier
+        return None
+
+    def priority_for(self, datacenter: str) -> int | None:
+        if not self.region_priority:
+            return 0
+        region = datacenter_region(datacenter)
+        return next((index for index, group in enumerate(self.region_priority) if region in group), None)
+
+    def rejection_reasons(self, offer: Offer) -> tuple[str, ...]:
+        reasons = []
+        if offer.currency is None:
+            reasons.append("currency_unknown")
+        elif offer.currency != self.currency:
+            reasons.append("currency")
         if self.datacenters and offer.datacenter.casefold() not in self.datacenters:
-            return "datacenter"
-        if offer.ram_gib < self.min_ram_gib:
-            return "ram"
+            reasons.append("datacenter")
+        if self.priority_for(offer.datacenter) is None:
+            reasons.append("region")
+        if self.min_ram_gib and offer.ram_gib is None:
+            reasons.append("ram_unknown")
+        elif offer.ram_gib is not None and offer.ram_gib < self.min_ram_gib:
+            reasons.append("ram")
         storage = offer.nvme_raid0_gb if self.nvme_raid0 else offer.nvme_gb
-        if storage is None or storage < self.min_nvme_gb:
-            return "storage"
+        if storage is None and (self.min_nvme_gb or self.nvme_raid0):
+            unknown = offer.nvme_gb is None or (
+                offer.nvme_gb > 0 and not (offer.nvme_drives_gb or offer.nvme_drives_bytes)
+            )
+            reasons.append("storage_unknown" if unknown else "storage")
+        elif storage is not None and storage < self.min_nvme_gb:
+            reasons.append("storage")
         if self.min_bandwidth_mbps:
             if offer.bandwidth_mbps is None:
-                return "bandwidth_unknown"
-            if offer.bandwidth_mbps < self.min_bandwidth_mbps:
-                return "bandwidth"
+                reasons.append("bandwidth_unknown")
+            elif offer.bandwidth_mbps < self.min_bandwidth_mbps:
+                reasons.append("bandwidth")
         if self.cpu_contains:
             name = offer.cpu.casefold()
             normalized = normalize_cpu(offer.cpu) if self.uses_cpu_database else name
             if not any(term in name or term in normalized for term in self.cpu_contains):
-                return "cpu_contains"
+                reasons.append("cpu_contains")
         if self.cpu_models:
             matcher = matches_cpu_model if self.uses_cpu_database else legacy_cpu_model_match
             if not matcher(offer.cpu, self.cpu_models):
-                return "cpu_model"
+                reasons.append("cpu_model")
 
         profile = lookup_cpu(offer.cpu) if self.uses_cpu_database else None
+        tier = self.cpu_tier(profile)
         if self.uses_cpu_database and profile is None:
-            return "cpu_unknown"
-        if profile and (profile.single_core < self.min_single_core or profile.multi_core < self.min_multi_core):
-            return "cpu_performance"
-        if (self.budgets or self.max_contract_months is not None) and not offer.standard_monthly:
-            return "nonstandard_price"
+            reasons.append("cpu_unknown")
+        elif profile and tier is None:
+            reasons.append("cpu_performance")
+        nonstandard = (self.budgets or self.max_contract_months is not None) and not offer.standard_monthly
+        if nonstandard:
+            reasons.append("nonstandard_price")
+        if self.require_net_price and offer.tax != "未税":
+            reasons.append("tax_unknown" if offer.tax is None else "tax")
         if self.max_contract_months is not None:
             if offer.min_contract_months is None:
-                return "contract_unknown"
-            if offer.min_contract_months > self.max_contract_months:
-                return "contract"
+                reasons.append("contract_unknown")
+            elif offer.min_contract_months > self.max_contract_months:
+                reasons.append("contract")
 
-        budget = self.budgets[profile.tier] if self.budgets and profile else None
+        budget = self.budgets[tier] if self.budgets and tier else None
         monthly_limit = budget.max_monthly_cents if budget else self.max_monthly_cents
-        if monthly_limit is not None and offer.monthly_cents > monthly_limit:
-            return f"monthly_{profile.tier}" if budget else "monthly"
-        if budget and budget.max_setup_cents is not None:
+        comparable_price = (offer.currency == self.currency and not nonstandard
+                            and (not self.require_net_price or offer.tax == "未税"))
+        if offer.monthly_cents is None:
+            reasons.append("monthly_unknown")
+        elif comparable_price and monthly_limit is not None and offer.monthly_cents > monthly_limit:
+            reasons.append(f"monthly_{tier}" if budget else "monthly")
+        if budget and (budget.max_setup_cents is not None or budget.max_three_months_cents is not None):
             if offer.setup_cents is None:
-                return "setup_unknown"
-            if offer.setup_cents > budget.max_setup_cents:
-                return "setup"
-        if budget and budget.max_three_months_cents is not None:
-            cost = offer.first_three_months_cents
-            if cost is None:
-                return "setup_unknown"
-            if cost > budget.max_three_months_cents:
-                return "three_months"
-        return None
+                reasons.append("setup_unknown")
+            elif comparable_price and budget.max_setup_cents is not None and offer.setup_cents > budget.max_setup_cents:
+                reasons.append("setup")
+            total = offer.first_three_months_cents
+            if (comparable_price and total is not None and budget.max_three_months_cents is not None
+                    and total > budget.max_three_months_cents):
+                reasons.append("three_months")
+        return tuple(reasons)
+
+    def rejection_reason(self, offer: Offer) -> str | None:
+        return next(iter(self.rejection_reasons(offer)), None)
 
     def matches(self, offer: Offer) -> bool:
         return self.rejection_reason(offer) is None
@@ -185,6 +252,30 @@ def load_budgets(raw):
     return budgets
 
 
+def load_cpu_thresholds(raw):
+    if not isinstance(raw, dict) or set(raw) != set(CPU_TIERS):
+        raise ValueError("cpu_thresholds must define modern, value and legacy")
+    thresholds = {}
+    previous = None
+    for tier in CPU_TIERS:
+        row = raw[tier]
+        scores = tuple(nonnegative_int(row[field], field) for field in ("single", "multi"))
+        if min(scores) == 0 or (previous and any(score >= upper for score, upper in zip(scores, previous))):
+            raise ValueError("CPU thresholds must strictly increase on both scales from legacy to modern")
+        thresholds[tier] = previous = scores
+    return thresholds
+
+
+def load_region_priority(raw):
+    if not isinstance(raw, list):
+        raise ValueError("region_priority must be an array of region groups")
+    groups = tuple(string_list(group) for group in raw)
+    flat = [region for group in groups for region in group]
+    if any(not group for group in groups) or len(flat) != len(set(flat)) or not set(flat) <= REGIONS.keys():
+        raise ValueError("invalid region priority groups")
+    return groups
+
+
 def load_config(path: Path):
     with path.open("rb") as file:
         raw = tomllib.load(file)
@@ -202,8 +293,14 @@ def load_config(path: Path):
     nvme_raid0 = rules.get("nvme_raid0", False)
     if type(nvme_raid0) is not bool:
         raise ValueError("nvme_raid0 must be a boolean")
+    thresholds = load_cpu_thresholds(rules["cpu_thresholds"]) if "cpu_thresholds" in rules else None
+    if thresholds and ("min_single_core" in rules or "min_multi_core" in rules):
+        raise ValueError("configure cpu_thresholds or a single CPU minimum")
+    require_net = rules.get("require_net_price", False)
+    if type(require_net) is not bool:
+        raise ValueError("require_net_price must be a boolean")
     cpu_models = string_list(rules.get("cpu_models", []))
-    if budgets is not None or rules.get("min_single_core") or rules.get("min_multi_core"):
+    if budgets is not None or thresholds or rules.get("min_single_core") or rules.get("min_multi_core"):
         if any(not normalize_cpu(model).strip(" +") for model in cpu_models):
             raise ValueError("cpu_models must contain recognizable model names")
     elif any(not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*", model) for model in cpu_models):
@@ -219,13 +316,22 @@ def load_config(path: Path):
         max_contract_months=max_contract,
         min_single_core=nonnegative_int(rules.get("min_single_core", 0), "min_single_core"),
         min_multi_core=nonnegative_int(rules.get("min_multi_core", 0), "min_multi_core"),
-        budgets=budgets,
+        budgets=budgets, cpu_thresholds=thresholds,
+        region_priority=load_region_priority(rules.get("region_priority", [])), require_net_price=require_net,
     )
     zones = string_list(raw["scaleway"]["zones"])
     supported_zones = {"fr-par-1", "fr-par-2", "nl-ams-1", "nl-ams-2", "pl-waw-2", "pl-waw-3"}
-    subsidiary = raw["ovhcloud"]["subsidiary"].strip().upper()
+    ovh = raw["ovhcloud"]
+    if "subsidiaries" in ovh:
+        if "subsidiary" in ovh:
+            raise ValueError("configure subsidiary or subsidiaries")
+        subsidiary = tuple(code.upper() for code in string_list(ovh["subsidiaries"]))
+        markets = subsidiary
+    else:
+        subsidiary = ovh["subsidiary"].strip().upper()
+        markets = (subsidiary,)
     if not zones or not set(zones) <= supported_zones:
         raise ValueError("invalid Scaleway zones")
-    if not (2 <= len(subsidiary) <= 4 and subsidiary.isascii() and subsidiary.isalpha()):
+    if not markets or any(not (2 <= len(code) <= 4 and code.isascii() and code.isalpha()) for code in markets):
         raise ValueError("invalid OVHcloud subsidiary")
     return filters, zones, subsidiary

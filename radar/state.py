@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from .cpu import lookup_cpu
-from .model import AVAILABLE, PROVIDERS
+from .model import AVAILABLE, PROVIDERS, UNCONFIRMED, datacenter_region
 
 
 FAILURE_THRESHOLD = 3
@@ -114,16 +114,27 @@ def update_inventory(state, provider, offers, filters, timestamp):
     for offer_id, offer in sorted(offers.items()):
         row = asdict(offer)
         row["nvme_drives_gb"] = list(offer.nvme_drives_gb)
+        row["nvme_drives_bytes"] = list(offer.nvme_drives_bytes)
         row["nvme_raid0_gb"] = offer.nvme_raid0_gb
         row["first_three_months_cents"] = offer.first_three_months_cents
         profile = lookup_cpu(offer.cpu)
-        row["cpu_profile"] = asdict(profile) if profile else None
-        row["filter_rejection"] = filters.rejection_reason(offer)
-        row["eligible"] = row["filter_rejection"] is None
-        if row["stock"] == "unknown" and offer_id in old:
-            row["last_known_stock"] = old[offer_id].get("last_known_stock", old[offer_id]["stock"])
+        tier = filters.cpu_tier(profile)
+        row["cpu_profile"] = {**asdict(profile), "tier": tier} if tier else None
+        row["region"] = datacenter_region(offer.datacenter)
+        row["region_priority"] = filters.priority_for(offer.datacenter)
+        reasons = filters.rejection_reasons(offer)
+        row["filter_rejection"] = next(iter(reasons), None)
+        row["eligible"] = not reasons
+        previous = old.get(offer_id)
+        if previous:
+            if row["stock"] in UNCONFIRMED:
+                row["last_known_stock"] = previous.get("last_known_stock", previous["stock"])
+            if reasons and all(reason.endswith("_unknown") for reason in reasons):
+                row["last_known_eligible"] = previous.get("last_known_eligible", previous["eligible"])
+            if offer.monthly_cents is None and same_price_basis(previous, row):
+                row["last_known_monthly"] = previous.get("last_known_monthly", previous["monthly_cents"])
         current[offer_id] = row
-        update_offer(state, provider, old.get(offer_id), row, timestamp, first_success)
+        update_offer(state, provider, previous, row, timestamp, first_success)
 
     for offer_id in sorted(old.keys() - current.keys()):
         previous = old[offer_id]
@@ -140,6 +151,12 @@ def update_inventory(state, provider, offers, filters, timestamp):
     state["providers"][provider] = {"last_attempt": timestamp, "last_success": timestamp, "failures": 0, "error": None}
 
 
+def same_price_basis(previous, row):
+    return (previous["currency"] == row["currency"] and previous.get("tax") == row.get("tax")
+            and previous.get("market") == row.get("market")
+            and previous.get("standard_monthly", True) and row.get("standard_monthly", True))
+
+
 def update_offer(state, provider, previous, row, timestamp, first_success):
     offer_id = row["id"]
     key = f"{provider}:{offer_id}"
@@ -147,32 +164,32 @@ def update_offer(state, provider, previous, row, timestamp, first_success):
     known_stock = previous.get("last_known_stock", old_stock) if previous else None
     amount_keys = ("monthly_cents", "setup_cents", "currency")
     prices = {field: row[field] for field in amount_keys}
-    if previous is None or any(previous[field] != prices[field] for field in amount_keys):
+    if row["monthly_cents"] is not None and (previous is None or any(previous[field] != prices[field] for field in amount_keys)):
         state["prices"].append({"at": timestamp, "provider": provider, "offer": offer_id, **prices})
     if old_stock != row["stock"]:
         state["events"].append({"at": timestamp, "provider": provider, "offer": offer_id,
                                 "from": old_stock, "to": row["stock"]})
 
     stock = row["stock"]
-    if not row["eligible"] or (stock not in AVAILABLE and stock != "unknown"):
+    if (stock not in AVAILABLE and stock not in UNCONFIRMED) or (
+        not row["eligible"] and not row.get("last_known_eligible")
+    ):
         state["pending"].pop(key, None)
         return
-    if stock == "unknown" and known_stock not in AVAILABLE:
+    if not row["eligible"] or (stock in UNCONFIRMED and known_stock not in AVAILABLE):
         return
 
     pending = state["pending"].get(key)
-    comparable = previous is not None and previous["currency"] == row["currency"]
-    before = previous["monthly_cents"] if comparable else None
+    comparable = previous is not None and same_price_basis(previous, row)
+    before = previous.get("last_known_monthly", previous["monthly_cents"]) if comparable else None
     if pending and pending["kind"] != "cheaper":
         return  # The queued notice uses the latest inventory at send time.
     if first_success:
         kind = "initial"
-    elif previous is None or not previous["eligible"]:
+    elif previous is None or not previous.get("last_known_eligible", previous["eligible"]):
         kind = "new"
     elif known_stock not in AVAILABLE:
-        kind = "restock" if known_stock in {"unavailable", "unlisted"} else "new"
-    elif known_stock == "orderable" and stock in {"available", "low"}:
-        kind = "restock"
+        kind = "restock" if known_stock in {"unavailable", "unlisted", "coming_soon"} else "new"
     elif before is not None and row["monthly_cents"] < before:
         kind = "cheaper"
     else:
