@@ -4,9 +4,14 @@ from pathlib import Path
 import re
 import tomllib
 
+from .cpu import lookup_cpu, normalize_cpu
+
 
 AVAILABLE = {"available", "low", "orderable"}
-PROVIDERS = {"hetzner": "Hetzner", "scaleway": "Scaleway", "ovhcloud": "OVHcloud"}
+PROVIDERS = {"hetzner": "Hetzner 拍卖", "hetzner_standard": "Hetzner 标准机型",
+             "scaleway": "Scaleway", "ovhcloud": "OVHcloud"}
+CPU_TIERS = ("modern", "value", "legacy")
+TIER_NAMES = {"modern": "现代高性能", "value": "高性价比", "legacy": "老款"}
 
 
 @dataclass(frozen=True)
@@ -27,12 +32,22 @@ class Offer:
     cpu_performance: str | None = None
     tax: str = "未税"
     nvme_drives_gb: tuple[int, ...] = ()
+    bandwidth_mbps: int | None = None
+    min_contract_months: int | None = None
+    standard_monthly: bool = True
+    source: str | None = None
 
     @property
     def nvme_raid0_gb(self) -> int | None:
         drives = sorted((size for size in self.nvme_drives_gb if size > 0), reverse=True)
         # A stripe set uses the smallest member's capacity on every selected drive.
         return max((count * size for count, size in enumerate(drives[1:], start=2)), default=None)
+
+    @property
+    def first_three_months_cents(self) -> int | None:
+        if not self.standard_monthly or self.setup_cents is None:
+            return None
+        return 3 * self.monthly_cents + self.setup_cents
 
 
 def cents(value):
@@ -50,31 +65,97 @@ def cents(value):
 
 
 @dataclass(frozen=True)
+class TierBudget:
+    max_monthly_cents: int
+    max_setup_cents: int | None = None
+    max_three_months_cents: int | None = None
+
+
+@dataclass(frozen=True)
 class Filters:
     currency: str
-    max_monthly_cents: int
+    max_monthly_cents: int | None
     min_ram_gib: int
     min_nvme_gb: int
     cpu_contains: tuple[str, ...]
     datacenters: tuple[str, ...]
     nvme_raid0: bool = False
     cpu_models: tuple[str, ...] = ()
+    min_bandwidth_mbps: int = 0
+    max_contract_months: int | None = None
+    min_single_core: int = 0
+    min_multi_core: int = 0
+    budgets: dict[str, TierBudget] | None = None
 
-    def matches(self, offer):
+    @property
+    def uses_cpu_database(self) -> bool:
+        return bool(self.budgets or self.min_single_core or self.min_multi_core)
+
+    def rejection_reason(self, offer: Offer) -> str | None:
+        if offer.currency != self.currency:
+            return "currency"
+        if self.datacenters and offer.datacenter.casefold() not in self.datacenters:
+            return "datacenter"
+        if offer.ram_gib < self.min_ram_gib:
+            return "ram"
         storage = offer.nvme_raid0_gb if self.nvme_raid0 else offer.nvme_gb
-        return (
-            offer.currency == self.currency
-            and offer.monthly_cents <= self.max_monthly_cents
-            and offer.ram_gib >= self.min_ram_gib
-            and storage is not None
-            and storage >= self.min_nvme_gb
-            and (not self.cpu_contains or any(term in offer.cpu.casefold() for term in self.cpu_contains))
-            and (not self.cpu_models or matches_cpu_model(offer.cpu, self.cpu_models))
-            and (not self.datacenters or offer.datacenter.casefold() in self.datacenters)
-        )
+        if storage is None or storage < self.min_nvme_gb:
+            return "storage"
+        if self.min_bandwidth_mbps:
+            if offer.bandwidth_mbps is None:
+                return "bandwidth_unknown"
+            if offer.bandwidth_mbps < self.min_bandwidth_mbps:
+                return "bandwidth"
+        if self.cpu_contains:
+            name = offer.cpu.casefold()
+            normalized = normalize_cpu(offer.cpu) if self.uses_cpu_database else name
+            if not any(term in name or term in normalized for term in self.cpu_contains):
+                return "cpu_contains"
+        if self.cpu_models:
+            matcher = matches_cpu_model if self.uses_cpu_database else legacy_cpu_model_match
+            if not matcher(offer.cpu, self.cpu_models):
+                return "cpu_model"
+
+        profile = lookup_cpu(offer.cpu) if self.uses_cpu_database else None
+        if self.uses_cpu_database and profile is None:
+            return "cpu_unknown"
+        if profile and (profile.single_core < self.min_single_core or profile.multi_core < self.min_multi_core):
+            return "cpu_performance"
+        if (self.budgets or self.max_contract_months is not None) and not offer.standard_monthly:
+            return "nonstandard_price"
+        if self.max_contract_months is not None:
+            if offer.min_contract_months is None:
+                return "contract_unknown"
+            if offer.min_contract_months > self.max_contract_months:
+                return "contract"
+
+        budget = self.budgets[profile.tier] if self.budgets and profile else None
+        monthly_limit = budget.max_monthly_cents if budget else self.max_monthly_cents
+        if monthly_limit is not None and offer.monthly_cents > monthly_limit:
+            return f"monthly_{profile.tier}" if budget else "monthly"
+        if budget and budget.max_setup_cents is not None:
+            if offer.setup_cents is None:
+                return "setup_unknown"
+            if offer.setup_cents > budget.max_setup_cents:
+                return "setup"
+        if budget and budget.max_three_months_cents is not None:
+            cost = offer.first_three_months_cents
+            if cost is None:
+                return "setup_unknown"
+            if cost > budget.max_three_months_cents:
+                return "three_months"
+        return None
+
+    def matches(self, offer: Offer) -> bool:
+        return self.rejection_reason(offer) is None
 
 
 def matches_cpu_model(cpu, models):
+    candidate = normalize_cpu(cpu)
+    return any(normalize_cpu(model) == candidate for model in models)
+
+
+def legacy_cpu_model_match(cpu, models):
     candidate = " " + " ".join(re.findall(r"[a-z0-9]+", cpu.casefold())) + " "
     return any(f" {model.casefold().replace('-', ' ')} " in candidate for model in models)
 
@@ -85,27 +166,60 @@ def string_list(value):
     return tuple(dict.fromkeys(item.strip().casefold() for item in value))
 
 
+def nonnegative_int(value, field):
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return value
+
+
+def load_budgets(raw):
+    if not isinstance(raw, dict) or set(raw) != set(CPU_TIERS):
+        raise ValueError("budgets must define modern, value and legacy tiers")
+    budgets = {}
+    for tier in CPU_TIERS:
+        row = raw[tier]
+        monthly = cents(row["max_monthly"])
+        if monthly is None:
+            raise ValueError("each tier requires a monthly budget")
+        budgets[tier] = TierBudget(monthly, cents(row.get("max_setup_fee")), cents(row.get("max_first_three_months")))
+    return budgets
+
+
 def load_config(path: Path):
     with path.open("rb") as file:
         raw = tomllib.load(file)
     rules = raw["filter"]
-    limits = (rules["min_ram_gib"], rules["min_nvme_gb"])
-    if any(type(value) is not int or value < 0 for value in limits):
-        raise ValueError("hardware limits must be non-negative integers")
+    limits = tuple(nonnegative_int(rules[field], field) for field in ("min_ram_gib", "min_nvme_gb"))
     currency = rules["currency"].upper()
-    max_monthly = cents(rules["max_monthly"])
-    if len(currency) != 3 or not currency.isascii() or not currency.isalpha() or max_monthly is None:
-        raise ValueError("invalid currency or max_monthly")
+    if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
+        raise ValueError("invalid currency")
+    budgets = load_budgets(rules["budgets"]) if "budgets" in rules else None
+    max_monthly = cents(rules.get("max_monthly"))
+    if budgets is not None and max_monthly is not None:
+        raise ValueError("configure tier budgets or a single monthly limit, not both")
+    if budgets is None and max_monthly is None:
+        raise ValueError("configure tier budgets or a maximum monthly cost")
     nvme_raid0 = rules.get("nvme_raid0", False)
     if type(nvme_raid0) is not bool:
         raise ValueError("nvme_raid0 must be a boolean")
     cpu_models = string_list(rules.get("cpu_models", []))
-    if any(not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*", model) for model in cpu_models):
+    if budgets is not None or rules.get("min_single_core") or rules.get("min_multi_core"):
+        if any(not normalize_cpu(model).strip(" +") for model in cpu_models):
+            raise ValueError("cpu_models must contain recognizable model names")
+    elif any(not re.fullmatch(r"[a-z0-9]+(?:[ -][a-z0-9]+)*", model) for model in cpu_models):
         raise ValueError("cpu_models must contain model names with spaces or hyphens between tokens")
+    max_contract = rules.get("max_contract_months")
+    if max_contract is not None:
+        max_contract = nonnegative_int(max_contract, "max_contract_months")
     filters = Filters(
         currency, max_monthly, *limits,
-        string_list(rules["cpu_contains"]), string_list(rules["datacenters"]),
+        string_list(rules.get("cpu_contains", [])), string_list(rules.get("datacenters", [])),
         nvme_raid0=nvme_raid0, cpu_models=cpu_models,
+        min_bandwidth_mbps=nonnegative_int(rules.get("min_bandwidth_mbps", 0), "min_bandwidth_mbps"),
+        max_contract_months=max_contract,
+        min_single_core=nonnegative_int(rules.get("min_single_core", 0), "min_single_core"),
+        min_multi_core=nonnegative_int(rules.get("min_multi_core", 0), "min_multi_core"),
+        budgets=budgets,
     )
     zones = string_list(raw["scaleway"]["zones"])
     supported_zones = {"fr-par-1", "fr-par-2", "nl-ams-1", "nl-ams-2", "pl-waw-2", "pl-waw-3"}

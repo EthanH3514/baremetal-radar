@@ -53,26 +53,37 @@ Hetzner 和 OVHcloud 使用公开数据源。配置 Scaleway 时，在控制台�
 打开 **Actions → Baremetal Radar → Run workflow**，选择默认分支。
 
 1. 运行 `telegram-test`。收到「【测试通知】Baremetal Radar 的 Telegram 通道已连通。」即验证 Bot 和 Chat ID。HTTP 403 时，检查是否已和 Bot 开启对话、Bot 是否在群内或具备频道发布权限。 [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
-2. 运行 `check`。它先跑单元测试，再调用三家真实接口。每家单独打印解析数量、可订购数量和符合条件数量。零匹配可以是正常结果，采集错误会使任务失败。此模式不发 Telegram，也不更新状态。
+2. 运行 `check`。它先跑单元测试，再查询厂商接口，打印已解析、可订购、符合条件的数量，以及性能库尚未收录的 CPU。可填写完整的旧提交 `baseline_sha`，用同一批库存重放旧 `radar.toml`，查看保留、新增和移除的报价数及移除原因。这个模式只读取数据。
 3. 运行 `monitor`。在日志中确认采集和通知结果，并在仓库分支选择器里找到 `state`。各厂商第一次成功采集时会为当前符合条件的可订购报价生成通知。Telegram 凭据缺失或格式错误时，监控先保存采集状态和待发送通知，再报告配置错误。修正凭据后，下一次监控会处理仍符合条件的待发送通知。
 
 公开仓库的 `state` 分支也公开。Bot Token、Chat ID 和厂商 Secret 请保存到 GitHub Actions 的仓库 Secrets，由工作流传入对应步骤的环境变量。程序调用厂商接口时只读，所有购买入口都由用户自行打开。
 
 ## 筛选和厂商接口范围
 
-`radar.toml` 的当前条件是 **未税月价 ≤ 200 EUR、内存 ≥ 64 GiB、至少两块 NVMe 可组成 ≥ 1,920 GB 的 RAID 0、CPU 性能接近或超过桌面 i5-10400**。安装费单独显示，月价采用源站公布的未税价格，未换算汇率。
+`radar.toml` 要求 **内存至少 64 GiB、公网带宽至少 1,000 Mbps、至少两块 NVMe 可组成 1,920 GB 的 RAID 0**。带宽按报价所含的公网带宽计算。内存使用二进制 GiB，存储使用十进制 GB（1 GB = 10⁹ 字节）。
 
 设置 `nvme_raid0 = true` 时，`min_nvme_gb` 使用 RAID 0 估算容量。每组容量按最小盘乘以参与盘数计算，并取能组成的最大值。例如两块 960 GB 盘合计 1,920 GB。报价需提供可识别的独立盘容量，厂商预设的 RAID 级别以购买页为准。
 
-`cpu_models` 是已核对的 CPU 型号白名单。以 i5-10400 的 PassMark 单线程和多线程表现为参照，两项均约达到基准的九成即可入围。型号代码忽略大小写，按完整型号匹配。`cpu_contains` 可提供额外的型号子串条件。`datacenters` 留空时涵盖所有已采集机房。各项筛选条件须同时满足。 [PassMark i5-10400 基准](https://www.cpubenchmark.net/cpu.php?id=3737)
+CPU 型号经过标准化，再从仓库内的性能库读取 PassMark 单线程分、综合 CPU Mark 和所属档位。默认分数下限分别为 **2,301 / 10,756**，约为 i5-10400 的九成。`cpu_models` 是可选的精确型号条件，`cpu_contains` 是可选的模糊子串条件。两者填空数组时由性能和预算规则判断。缺少跑分数据的 CPU 在日志中单独报告。`datacenters = []` 涵盖所有已采集机房。 [PassMark i5-10400 基准](https://www.cpubenchmark.net/cpu.php?id=3737)
 
-| 厂商 | 第一版采集范围和数据限制 |
+三档预算均可在 `[filter.budgets]` 下修改。金额为 **EUR 未税**。
+
+| CPU 档位 | 月租上限 | 安装费上限 | 前三个月上限 |
+| --- | ---: | ---: | ---: |
+| 现代高性能 `modern` | 250 | 250 | 950 |
+| 高性价比 `value` | 180 | 180 | 675 |
+| 老款 `legacy` | 100 | 100 | 375 |
+
+前三个月成本按 **标准月租 × 3 + 一次性安装费** 估算。默认最多接受 1 个月最低合同期，采用可核实的常规月租。长期预付优惠和仅限首期的促销价不会作为常规月租。启用预算上限时，缺少费用或合同明细的相关报价会标记为待核实。
+
+| 厂商 | 采集范围和数据限制 |
 | --- | --- |
-| Hetzner | 采集 Server Auction 拍卖报价。同一硬件配置和机房取当期最低月价，计入源站列出的 IPv4 费用。通知链接包含拍卖编号，交付时间采用厂商公布的通常 1 个工作日内，拍卖无最低合约期。 [Server Auction](https://www.hetzner.com/sb/) · [拍卖 FAQ](https://docs.hetzner.com/robot/general/server-auction-faqs/) · [拍卖合同说明](https://www.hetzner.com/blog/refurbished-servers-how-the-hetzner-server-auction-works/) |
+| Hetzner | 拍卖报价计入对应 IPv4 费用。EX63、AX102 标准机型另采官网配置、标准价和可选机房。官网支持下单的配置记为可订购，交付时间以官网为准。标准价按基础配置计算，选配 IPv4 另计。 [Server Auction](https://www.hetzner.com/sb/) · [拍卖 FAQ](https://docs.hetzner.com/robot/general/server-auction-faqs/) · [EX63](https://www.hetzner.com/dedicated-rootserver/ex63/) · [AX102](https://www.hetzner.com/dedicated-rootserver/ax102/) |
 | Scaleway | 采集 Elastic Metal 标准月付报价，默认覆盖 API 列出的六个可用区。显示库存级别、核心数、线程数及源站提供的 CPU 基准信息。一次性费用取 API 的 `fee`，各订单的交付时间可在控制台确认。 [Offers API](https://www.scaleway.com/en/developers/api/elastic-metal/offers) · [库存说明](https://www.scaleway.com/en/docs/elastic-metal/reference-content/elastic-metal-stock-levels/) |
-| OVHcloud | 默认法国站 `FR`，覆盖 Eco 报价与 Bare Metal 默认配置。按计划、内存、数据盘、系统盘和机房关联库存与所选站点目录，优先采用匹配的机房报价。若库存接口返回交付等待时间，通知会显示相应时长。GPU 定制配置和结账时的合同选项在此版本范围之外。 [定价目录](https://developers.eu.ovhcloud.com/reference/offers-services/orders/) · [库存 API](https://developers.eu.ovhcloud.com/reference/bare-metal-cloud/dedicated-servers/availability-ordering/) |
+| OVHcloud | 默认法国销售站 `FR`，覆盖 Eco 与 Bare Metal。`subsidiary` 选择定价目录，库存由全球接口按计划、内存、数据盘、系统盘和机房匹配。采用报价包含的公网带宽和常规价格。`1H-low` / `1H-high` 为即时库存，`24H`、`72H` 等表示可订购并等待交付，`comingSoon` 与未知库存保留为待上架或待确认。 [定价目录](https://developers.eu.ovhcloud.com/reference/offers-services/orders/) · [库存 API](https://developers.eu.ovhcloud.com/reference/bare-metal-cloud/dedicated-servers/availability-ordering/) |
+| 后续供应商 | CPU 性能库已覆盖 Worldstream Ryzen 9 9900X。Worldstream 的起始促销价、标准月租和库存还需分开核实。Worldstream、Cherry Servers、Evolushost、Leaseweb、MEVSPACE、Clouvider 的库存适配器在验证只读来源和价目口径后逐步接入。 [Worldstream 的独立服务器目录](https://www.worldstream.com/en/dedicated-servers/) |
 
-符合筛选条件的报价首次出现、补货或月价下降时，Telegram 会收到通知。消息含厂商、型号、CPU 型号和可得的性能数据、内存、NVMe、月价、安装费、合同信息、机房、库存、交付和官网入口。字段缺失时显示「未公开」。厂商评分采用原始口径。GitHub Pages Dashboard 可以在后续版本读取规范化状态。
+符合筛选条件的报价首次出现、补货或月价下降时，Telegram 会收到通知。消息包含 CPU 档位和跑分、内存、NVMe 原始与 RAID 0 估算容量、公网带宽、标准月租、安装费、前三个月成本、合同期、机房、库存、交付和官网入口。GitHub Pages Dashboard 可以在后续版本读取规范化状态。
 
 ## 状态、去重与故障恢复
 
@@ -87,6 +98,7 @@ Hetzner 和 OVHcloud 使用公开数据源。配置 Scaleway 时，在控制台�
 python -m unittest discover -s tests -v
 python -m radar check
 python -m radar check --provider hetzner
+python -m radar check --baseline-config path/to/previous/radar.toml
 ```
 
 单元测试覆盖三家厂商响应示例、分页和金额转换、筛选、库存事件、消息重试及本地 Git 测试仓库的状态分支。Hetzner 和 OVHcloud 的公开数据源已用于联网验证。Scaleway 的授权采集、真实 Telegram 送达和远程状态分支更新可用上述 Actions 模式继续验收。

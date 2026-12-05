@@ -44,6 +44,8 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(offer.url.endswith("?freetext=401"))
         self.assertEqual((offer.setup_cents, offer.delivery), (0, "通常 1 个工作日内"))
         self.assertIn("无最低合约期", offer.contract)
+        self.assertEqual((offer.bandwidth_mbps, offer.min_contract_months, offer.source),
+                         (1000, 0, "server_auction"))
 
         cheaper["IPPrices"].pop("monthly")
         with self.assertRaises(RequestFailed):
@@ -52,6 +54,7 @@ class ProviderTests(unittest.TestCase):
     def test_scaleway_pagination_capacity_money_and_stock(self):
         row = {
             "id": "first", "name": "EM-A", "stock": "low", "subscription_period": "monthly", "enable": True,
+            "bandwidth": "1000000000", "max_bandwidth": "25000000000", "private_bandwidth": "10000000000",
             "price_per_month": {"currency_code": "EUR", "units": "49", "nanos": 990000000},
             "fee": {"currency_code": "EUR", "units": "10"},
             "cpus": [{"name": "AMD Ryzen", "core_count": 8, "thread_count": 16, "benchmark": "18000"}],
@@ -67,6 +70,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(first.cpu_performance, "8 核 / 16 线程，厂商基准 18000")
         self.assertEqual((first.stock, second.stock), ("low", "unavailable"))
         self.assertEqual((first.ram_gib, first.nvme_gb, first.monthly_cents, first.setup_cents), (64, 480, 4999, 1000))
+        self.assertEqual((first.bandwidth_mbps, first.min_contract_months, first.source), (1000, 0, "elastic_metal"))
         args, kwargs = get.call_args
         self.assertEqual(parse_qs(urlsplit(args[0]).query)["page"], ["2"])
         self.assertEqual(kwargs["headers"], {"X-Auth-Token": "example"})
@@ -89,7 +93,8 @@ class ProviderTests(unittest.TestCase):
             "ram": {"planCode": "ram-32g-abc-v1"}, "storage": {"planCode": "raid-2x480nvme-abc-hardware"},
             "storageDetails": {"totalGB": 960, "type": "SSD NVMe"},
             "price": {"currency": "EUR", "monthly": 5_000_000_000, "setup": 500_000_000},
-            "pricesByDatacenter": {"gra": {"monthly": 4_999_000_000, "setupPromotion": {"discountedSetup": 0}}},
+            "pricesByDatacenter": {"gra": {"monthly": 4_999_000_000, "setup": 400_000_000,
+                                          "setupPromotion": {"discountedSetup": 0}}},
         }
         baremetal = {**row, "planCode": "def", "name": "ADVANCE-1", "storage": "2 x 480 GB NVMe",
                      "minCommitment": 0,
@@ -114,9 +119,10 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(offers), 2)
         for offer in offers.values():
             self.assertEqual((offer.datacenter, offer.stock, offer.delivery), ("gra", "orderable", "约 72 小时"))
-            self.assertEqual((offer.monthly_cents, offer.setup_cents), (4999, 0))
+            self.assertEqual((offer.monthly_cents, offer.setup_cents), (4999, 400))
+            self.assertEqual(offer.min_contract_months, 1)
         self.assertEqual({offer.model: offer.contract for offer in offers.values()},
-                         {"RISE-1": None, "ADVANCE-1": "无最低合约期"})
+                         {"RISE-1": "按月续订", "ADVANCE-1": "按月续订"})
         eco_queries = [parse_qs(urlsplit(call.args[0]).query)
                        for call in get.call_args_list if "/formatted/eco?" in call.args[0]]
         self.assertEqual([query["offset"] for query in eco_queries], [["0"], ["1"]])
@@ -157,7 +163,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(offers.keys(), {"gra", "rbx"})
         self.assertEqual((offers["gra"].stock, offers["gra"].delivery), ("low", "约 1 小时"))
         self.assertEqual((offers["gra"].monthly_cents, offers["gra"].setup_cents), (6000, 3000))
-        self.assertEqual((offers["rbx"].monthly_cents, offers["rbx"].setup_cents), (5000, 0))
+        self.assertEqual((offers["rbx"].monthly_cents, offers["rbx"].setup_cents), (5000, None))
         self.assertEqual((offers["gra"].ram_gib, offers["gra"].nvme_gb), (32, 1472))
 
     def test_ovh_rejects_a_repeated_catalog_page(self):

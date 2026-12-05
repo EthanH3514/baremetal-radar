@@ -1,0 +1,160 @@
+# PassMark PerformanceTest V10 snapshot checked on 2026-12-06.
+# Each processor has [Single Thread Rating, CPU Mark] for one CPU.
+# The source charts cover rows without a dedicated link under benchmark.model_pages.
+
+[benchmark]
+name = "PassMark PerformanceTest V10"
+single_thread_chart = "https://www.cpubenchmark.net/singleThread.html"
+server_single_thread_chart = "https://www.cpubenchmark.net/single-thread/server"
+intel_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/intel"
+amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
+
+[benchmark.model_pages]
+"AMD EPYC 4124P" = "https://www.cpubenchmark.net/cpu.php?id=6127"
+"AMD EPYC 4244P" = "https://www.cpubenchmark.net/cpu.php?id=6070"
+"AMD EPYC 4245P" = "https://www.cpubenchmark.net/cpu.php?id=6711"
+"AMD EPYC 4345P" = "https://www.cpubenchmark.net/cpu.php?id=6710"
+"AMD EPYC 4465P" = "https://www.cpubenchmark.net/cpu.php?id=6748"
+"AMD EPYC 4584PX" = "https://www.cpubenchmark.net/cpu.php?id=6075"
+"AMD EPYC 4585PX" = "https://www.cpubenchmark.net/cpu.php?id=6749"
+"AMD EPYC 8224P" = "https://www.cpubenchmark.net/cpu.php?id=5939"
+"AMD Ryzen 9 3900" = "https://www.cpubenchmark.net/cpu.php?id=3575"
+"AMD Ryzen 9 7950X3D" = "https://www.cpubenchmark.net/cpu.php?id=5234"
+"AMD Ryzen 9 9900X" = "https://www.cpubenchmark.net/cpu.php?id=6171"
+"Intel Core i5-10400" = "https://www.cpubenchmark.net/cpu.php?id=3737"
+"Intel Core i5-12400" = "https://www.cpubenchmark.net/cpu.php?id=4677"
+"Intel Core i5-13400" = "https://www.cpubenchmark.net/cpu.php?id=4994"
+"Intel Core i7-12700" = "https://www.cpubenchmark.net/cpu.php?id=4669"
+"Intel Core i7-13700" = "https://www.cpubenchmark.net/cpu.php?id=4992"
+"Intel Core i7-6700" = "https://www.cpubenchmark.net/cpu.php?id=2598"
+"Intel Core Ultra 7 265" = "https://www.cpubenchmark.net/cpu.php?id=6423"
+"Intel Core Ultra 7 265F" = "https://www.cpubenchmark.net/cpu.php?id=6558"
+"Intel Core Ultra 7 265K" = "https://www.cpubenchmark.net/cpu.php?id=6326"
+"Intel Core Ultra 7 265KF" = "https://www.cpubenchmark.net/cpu.php?id=6338"
+"Intel Xeon 6527P" = "https://www.cpubenchmark.net/cpu.php?id=7179"
+
+[modern]
+"Intel Core i5-12600K" = [3917, 27502]
+"Intel Core i5-12600KF" = [3916, 27490]
+"Intel Core i7-12700" = [3839, 29720]
+"Intel Core i7-12700F" = [3843, 30132]
+"Intel Core i7-12700K" = [4001, 34212]
+"Intel Core i7-12700KF" = [3978, 33865]
+"Intel Core i9-12900" = [4002, 33578]
+"Intel Core i9-12900F" = [4013, 35691]
+"Intel Core i9-12900K" = [4127, 41085]
+"Intel Core i9-12900KF" = [4115, 40415]
+"Intel Core i9-12900KS" = [4320, 43334]
+"Intel Core i5-13600K" = [4110, 37425]
+"Intel Core i5-13600KF" = [4109, 37278]
+"Intel Core i7-13700" = [4092, 35801]
+"Intel Core i7-13700F" = [4116, 37706]
+"Intel Core i7-13700K" = [4324, 45567]
+"Intel Core i7-13700KF" = [4329, 45478]
+"Intel Core i9-13900" = [4267, 44424]
+"Intel Core i9-13900F" = [4380, 47886]
+"Intel Core i9-13900K" = [4593, 58002]
+"Intel Core i9-13900KF" = [4580, 57375]
+"Intel Core i9-13900KS" = [4715, 60353]
+"Intel Core i5-14600K" = [4262, 38322]
+"Intel Core i5-14600KF" = [4250, 38202]
+"Intel Core i7-14700" = [4231, 40137]
+"Intel Core i7-14700F" = [4256, 41226]
+"Intel Core i7-14700K" = [4453, 51875]
+"Intel Core i7-14700KF" = [4466, 51874]
+"Intel Core i9-14900" = [4313, 44372]
+"Intel Core i9-14900F" = [4506, 46409]
+"Intel Core i9-14900K" = [4689, 58137]
+"Intel Core i9-14900KF" = [4688, 58032]
+"Intel Core i9-14900KS" = [4805, 59776]
+"Intel Core Ultra 5 225" = [4419, 30379]
+"Intel Core Ultra 5 225F" = [4400, 30925]
+"Intel Core Ultra 5 235" = [4386, 36539]
+"Intel Core Ultra 5 245" = [4471, 39940]
+"Intel Core Ultra 5 245K" = [4710, 42970]
+"Intel Core Ultra 5 245KF" = [4718, 43013]
+"Intel Core Ultra 7 265" = [4606, 48300]
+"Intel Core Ultra 7 265F" = [4756, 49593]
+"Intel Core Ultra 7 265K" = [4928, 58563]
+"Intel Core Ultra 7 265KF" = [4923, 58414]
+"Intel Core Ultra 9 285" = [4903, 57900]
+"Intel Core Ultra 9 285K" = [5088, 67224]
+# PassMark reported one sample for Xeon 6527P when checked.
+"Intel Xeon 6527P" = [3539, 74445]
+"AMD Ryzen 5 7500F" = [3822, 26486]
+"AMD Ryzen 5 7600" = [3907, 26962]
+"AMD Ryzen 5 7600X" = [4127, 28250]
+"AMD Ryzen 7 7700" = [4049, 34305]
+"AMD Ryzen 7 7700X" = [4174, 35464]
+"AMD Ryzen 7 7800X3D" = [3760, 34282]
+"AMD Ryzen 9 7900" = [4121, 48007]
+"AMD Ryzen 9 7900X" = [4225, 51201]
+"AMD Ryzen 9 7900X3D" = [4117, 50187]
+"AMD Ryzen 9 7950X" = [4250, 62112]
+"AMD Ryzen 9 7950X3D" = [4144, 62304]
+"AMD Ryzen 5 9600" = [4378, 29255]
+"AMD Ryzen 5 9600X" = [4568, 29999]
+"AMD Ryzen 7 9700X" = [4642, 36905]
+"AMD Ryzen 7 9800X3D" = [4420, 39913]
+"AMD Ryzen 9 9900X" = [4671, 54276]
+"AMD Ryzen 9 9900X3D" = [4627, 56034]
+"AMD Ryzen 9 9950X" = [4726, 65680]
+"AMD Ryzen 9 9950X3D" = [4736, 70113]
+"AMD EPYC 4124P" = [3897, 18139]
+"AMD EPYC 4244P" = [3724, 26869]
+"AMD EPYC 4245P" = [4484, 30316]
+"AMD EPYC 4344P" = [3526, 33325]
+"AMD EPYC 4345P" = [4394, 35974]
+"AMD EPYC 4364P" = [3619, 33883]
+"AMD EPYC 4464P" = [4102, 47386]
+"AMD EPYC 4465P" = [4571, 49812]
+"AMD EPYC 4484PX" = [4119, 50547]
+"AMD EPYC 4545P" = [4318, 53504]
+"AMD EPYC 4564P" = [4290, 64251]
+"AMD EPYC 4565P" = [4715, 63533]
+"AMD EPYC 4584PX" = [3795, 58117]
+"AMD EPYC 4585PX" = [4548, 68971]
+
+[value]
+"Intel Core i5-12400" = [3466, 18839]
+"Intel Core i5-12400F" = [3483, 19513]
+"Intel Core i5-12500" = [3645, 19680]
+"Intel Core i5-13400" = [3590, 23896]
+"Intel Core i5-13400F" = [3628, 24871]
+"Intel Core i5-13500" = [3845, 30616]
+"Intel Core i5-14400" = [3738, 24909]
+"Intel Core i5-14400F" = [3700, 25374]
+"Intel Core i5-14500" = [3924, 30424]
+"AMD Ryzen 5 3600" = [2557, 17643]
+"AMD Ryzen 5 5600" = [3254, 21489]
+"AMD Ryzen 5 5600X" = [3366, 21819]
+"AMD Ryzen 7 3700X" = [2654, 22372]
+"AMD Ryzen 7 5700X" = [3386, 26537]
+"AMD Ryzen 7 5800X" = [3449, 27648]
+"AMD Ryzen 9 3900" = [2603, 30523]
+"AMD Ryzen 9 3900X" = [2702, 32462]
+"AMD Ryzen 9 5900X" = [3465, 38880]
+"AMD Ryzen 9 5950X" = [3476, 45223]
+
+[legacy]
+"Intel Core i5-10400" = [2556, 11951]
+"Intel Core i5-10400F" = [2541, 12092]
+"Intel Core i7-8700" = [2624, 12731]
+"Intel Core i7-9700" = [2741, 13162]
+"Intel Core i7-9700K" = [2855, 14396]
+"Intel Core i9-9900K" = [2907, 18014]
+"Intel Xeon E-2136" = [2588, 12877]
+"Intel Xeon E-2276G" = [2871, 14122]
+"Intel Xeon E-2288G" = [2893, 17432]
+"Intel Xeon E-2386G" = [3398, 19521]
+"Intel Xeon E-2388G" = [3399, 23458]
+"Intel Core i7-6700" = [2274, 8032]
+"Intel Xeon E5-2620" = [1115, 5335]
+"Intel Xeon E5-2620 v3" = [1690, 7745]
+"Intel Xeon E5-2620 v4" = [1629, 9187]
+"AMD EPYC 7313" = [2444, 39715]
+"AMD EPYC 7371" = [2306, 30450]
+"AMD EPYC 7413" = [2400, 50641]
+"AMD EPYC 8024P" = [2366, 20427]
+"AMD EPYC 8224P" = [2341, 46052]
+"AMD EPYC 7232P" = [1782, 17712]

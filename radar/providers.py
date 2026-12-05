@@ -15,6 +15,9 @@ SCALEWAY_URL = "https://api.scaleway.com/baremetal/v1/zones"
 OVH_URL = "https://api.eu.ovhcloud.com/v1"
 OVH_TIMEOUT = 15
 OVH_HOURS = re.compile(r"([1-9][0-9]*)h(?:-(high|low))?")
+OVH_BANDWIDTH = re.compile(r"([0-9]+(?:[.,][0-9]+)?)\s*([mg])(?:bit/s|bps)", re.IGNORECASE)
+OVH_BURST = re.compile(r"traffic-(?:[0-9]+tb|unlimited)-([0-9]+)-burst", re.IGNORECASE)
+OVH_APAC_SITES = {"mum", "sgp", "syd"}
 
 
 def array(value):
@@ -31,6 +34,14 @@ def label(value):
 
 def stable_id(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def unsigned_int(value):
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
 
 
 def hetzner(currency):
@@ -69,6 +80,7 @@ def hetzner(currency):
             contract="按小时计费，设月价上限，无最低合约期",
             datacenter=datacenter, stock="available", delivery="通常 1 个工作日内",
             url=f"https://www.hetzner.com/sb/?freetext={raw_id}",
+            bandwidth_mbps=1000, min_contract_months=0, source="server_auction",
         )
         previous = offers.get(offer_id)
         if previous is None or (monthly, offer.model) < (previous.monthly_cents, previous.model):
@@ -142,14 +154,17 @@ def scaleway(zones, token):
                 raise ValueError("monthly offer missing its price")
             nvme_bytes = sorted(int(disk["capacity"]) for disk in array(row["disks"])
                                 if "nvme" in disk["type"].casefold())
+            bandwidth_bps = unsigned_int(row.get("bandwidth")) or 0
             offer = Offer(
                 id=stable_id(model, zone), model=model, cpu=cpu, cpu_performance="，".join(performance) or None,
                 ram_gib=scaleway_memory_gib(row["memories"]), nvme_gb=sum(nvme_bytes) // 1000**3,
                 nvme_drives_gb=tuple(capacity // 1000**3 for capacity in nvme_bytes),
                 monthly_cents=monthly, currency=label(money["currency_code"]).upper(),
-                setup_cents=scaleway_money(row.get("fee")), contract="按月计费（标准价）",
+                setup_cents=scaleway_money(row.get("fee")), contract="按月计费，可随时取消",
                 datacenter=zone, stock=stock, delivery=None,
                 url="https://www.scaleway.com/en/elastic-metal/",
+                bandwidth_mbps=bandwidth_bps // 1_000_000 or None,
+                min_contract_months=0, source="elastic_metal",
             )
             if offer.id in offers:
                 raise RequestFailed("Scaleway 同机房型号出现重复报价")
@@ -232,6 +247,54 @@ def ovh_money(raw):
     return cents(Decimal(int(raw)) / 100_000_000) if raw is not None else None
 
 
+def ovh_bandwidth(fields):
+    numeric = unsigned_int(fields.get("bandwidthMbps"))
+    if numeric:
+        return numeric
+    description = fields.get("publicBandwidth") or fields.get("bandwidth")
+    if isinstance(description, str):
+        match = OVH_BANDWIDTH.fullmatch(description.strip())
+        if match:
+            rate = Decimal(match[1].replace(",", "."))
+            return int(rate * (1000 if match[2].lower() == "g" else 1)) or None
+    return None
+
+
+def ovh_included_bandwidth(row, regional, datacenter, *, eco):
+    addon_code = (row.get("bandwidthAddon") or {}).get("planCode") or ""
+    burst = OVH_BURST.match(addon_code)
+    if burst:
+        return int(burst[1])
+    if any(regional.get(key) for key in ("bandwidthMbps", "publicBandwidth", "bandwidth")):
+        return ovh_bandwidth(regional)
+    minimum = ovh_bandwidth(row)
+    # The Bare Metal catalogue gives a shared default, but APAC has a 1 Gbps
+    # baseline when the plan offers that lower tier in the region.
+    if not eco and (datacenter in OVH_APAC_SITES or datacenter.startswith("ap-")):
+        options = (row.get("options") or {}).get("publicBandwidthMbps") or []
+        if minimum is not None and minimum > 1000 and 1000 in options:
+            return 1000
+    return minimum
+
+
+def ovh_offer_terms(row, price):
+    promotion = price.get("promotion") or {}
+    monthly = price.get("monthly")
+    standard_monthly = monthly is not None
+    minimum = unsigned_int(price.get("minCommitment", row.get("minCommitment", 0)))
+    if not standard_monthly:
+        monthly = promotion.get("discountedMonthly")
+        promotion_minimum = unsigned_int(promotion.get("minimumDuration"))
+        minimum = max(minimum or 0, promotion_minimum or 0) or None
+    # OVH's no-commitment option renews month to month.
+    months = max(1, minimum) if minimum is not None else None
+    standard_monthly = standard_monthly and (months is None or months == 1)
+    setup = price.get("setup")
+    if setup is None:
+        setup = (price.get("setupPromotion") or {}).get("originalSetup")
+    return ovh_money(monthly), ovh_money(setup), months, standard_monthly
+
+
 def ovh_nvme(storage, system_storage, row):
     drives = []
     for option, field in ((storage, "storageDisks"), (system_storage, "systemStorageDisks")):
@@ -254,6 +317,10 @@ def ovh_nvme(storage, system_storage, row):
 def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
     offers = {}
     for row in rows:
+        # Eco expands paid network options into separate prices for the same hardware.
+        if eco and any((row.get(addon) or {}).get("price") not in (None, 0, "0")
+                       for addon in ("bandwidthAddon", "vrackAddon")):
+            continue
         config = ovh_config(row, eco=eco)
         if config not in stock_by_config:
             plan, *options = config
@@ -275,8 +342,6 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
             performance.append(f"{int(spec['cores'])} 核 / {int(spec['threads'])} 线程（每颗）")
         if spec.get("score"):
             performance.append(f"厂商评分 {int(spec['score'])}")
-        commitment = row.get("minCommitment")
-        contract = None if commitment is None else (f"最低 {commitment} 个月" if commitment else "无最低合约期")
         catalog_prices = {dc.casefold(): price for dc, price in (row.get("pricesByDatacenter") or {}).items()}
         catalog_sites = set(catalog_prices)
         catalog_sites.update(dc.casefold() for dc in (row.get("datacenters") or []))
@@ -288,25 +353,32 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco):
             regional = catalog_prices.get(dc) or {}
             if regional.get("planCode") and regional["planCode"].lower() != plan:
                 continue
-            price = regional if regional.get("monthly") is not None else default
+            regional_promotion = (regional.get("promotion") or {}).get("discountedMonthly")
+            price = regional if regional.get("monthly") is not None or regional_promotion is not None else default
             if price.get("planCode") and price["planCode"].lower() != plan:
                 continue
             currency = price.get("currency") or default.get("currency")
-            monthly = ovh_money(price.get("monthly"))
+            monthly, setup, months, standard_monthly = ovh_offer_terms(row, price)
             if monthly is None or not currency:
                 continue
-            setup_promo = (price.get("setupPromotion") or {}).get("discountedSetup")
-            setup = setup_promo if setup_promo is not None else price.get("setup")
+            bandwidth = ovh_included_bandwidth(row, regional, dc, eco=eco)
+            contract = f"最低 {months} 个月" if months is not None else None
+            if months == 1:
+                contract = "按月续订"
             stock, delivery = ovh_stock(status)
             offer = Offer(
                 id=stable_id(plan, memory, storage, system_storage, dc), model=label(row["name"]),
                 cpu=cpu, cpu_performance="，".join(performance) or None, ram_gib=int(ram), nvme_gb=nvme_gb,
                 nvme_drives_gb=nvme_drives, currency=label(currency).upper(), monthly_cents=monthly,
-                setup_cents=ovh_money(setup),
+                setup_cents=setup,
                 contract=contract, datacenter=dc, stock=stock, delivery=delivery, url=storefront,
+                bandwidth_mbps=bandwidth, min_contract_months=months, standard_monthly=standard_monthly,
+                source="eco" if eco else "bare_metal",
             )
             previous = offers.get(offer.id)
-            if previous is None or offer.monthly_cents < previous.monthly_cents:
+            if previous is None or (not offer.standard_monthly, offer.monthly_cents) < (
+                not previous.standard_monthly, previous.monthly_cents
+            ):
                 offers[offer.id] = offer
     return offers
 

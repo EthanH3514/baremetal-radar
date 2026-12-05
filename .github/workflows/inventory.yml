@@ -14,6 +14,10 @@ on:
           - monitor
           - check
           - telegram-test
+      baseline_sha:
+        description: Optional commit SHA for comparing its filter with the current filter in check mode
+        type: string
+        required: false
 
 permissions: {}
 
@@ -58,11 +62,28 @@ jobs:
           python-version: '3.11'
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+      - name: Read previous filter configuration
+        if: inputs.baseline_sha != ''
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$BASELINE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo 'Provide a full 40-character commit SHA.' >&2
+            exit 1
+          fi
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/radar.toml?ref=$BASELINE_SHA" > "$RUNNER_TEMP/radar-baseline.toml"
       - name: Check the live provider APIs
         env:
           PYTHONUTF8: '1'
           SCALEWAY_SECRET_KEY: ${{ secrets.SCALEWAY_SECRET_KEY }}
-        run: python -m radar check
+        run: |
+          if [[ -f "$RUNNER_TEMP/radar-baseline.toml" ]]; then
+            python -m radar check --baseline-config "$RUNNER_TEMP/radar-baseline.toml"
+          else
+            python -m radar check
+          fi
 
   telegram-test:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'telegram-test' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)

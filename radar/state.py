@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import subprocess
 
+from .cpu import lookup_cpu
 from .model import AVAILABLE, PROVIDERS
 
 
@@ -114,7 +115,11 @@ def update_inventory(state, provider, offers, filters, timestamp):
         row = asdict(offer)
         row["nvme_drives_gb"] = list(offer.nvme_drives_gb)
         row["nvme_raid0_gb"] = offer.nvme_raid0_gb
-        row["eligible"] = filters.matches(offer)
+        row["first_three_months_cents"] = offer.first_three_months_cents
+        profile = lookup_cpu(offer.cpu)
+        row["cpu_profile"] = asdict(profile) if profile else None
+        row["filter_rejection"] = filters.rejection_reason(offer)
+        row["eligible"] = row["filter_rejection"] is None
         if row["stock"] == "unknown" and offer_id in old:
             row["last_known_stock"] = old[offer_id].get("last_known_stock", old[offer_id]["stock"])
         current[offer_id] = row

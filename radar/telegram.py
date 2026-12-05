@@ -3,7 +3,7 @@ import re
 import time
 
 from .http import RequestFailed, json_request
-from .model import AVAILABLE, PROVIDERS
+from .model import AVAILABLE, PROVIDERS, TIER_NAMES
 
 
 STOCK_TEXT = {"available": "有库存", "low": "少量库存", "orderable": "可订购，需等待交付"}
@@ -79,12 +79,24 @@ def notification_text(state, notice):
     nvme = f"{field_text(offer['nvme_gb'])} GB"
     if offer.get("nvme_raid0_gb"):
         nvme += f" · RAID 0 估算：{field_text(offer['nvme_raid0_gb'])} GB"
+    performance = offer['cpu_performance'] or '厂商未公开'
+    if profile := offer.get("cpu_profile"):
+        tier = TIER_NAMES[profile["tier"]]
+        performance = f"{tier} · PassMark 单核 {profile['single_core']} / 多核 {profile['multi_core']}"
+    bandwidth = offer.get("bandwidth_mbps")
+    bandwidth = f"{bandwidth} Mbps" if bandwidth is not None else "未公开"
+    total = field_text(money(offer.get("first_three_months_cents"), currency))
+    contract = offer.get("min_contract_months")
+    terms = f"最低 {contract} 个月" if contract else "无固定最低合约期"
+    if contract is None:
+        terms = offer['contract'] or '未公开，以结账页为准'
     return "\n".join((
         f"【{OFFER_EVENTS[kind]}】{name} · {field_text(offer['model'])}",
-        f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(offer['cpu_performance'] or '厂商未公开')}",
+        f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(performance)}",
         f"内存：{field_text(offer['ram_gib'])} GiB · NVMe：{nvme}",
+        f"公网带宽：{bandwidth}",
         f"价格：{price}/月（{field_text(offer['tax'])}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
-        f"合同期限：{field_text(offer['contract'] or '未公开，以结账页为准')} · 机房：{field_text(offer['datacenter'])}",
+        f"前三个月预估：{total} · 合同期限：{field_text(terms)} · 机房：{field_text(offer['datacenter'])}",
         f"库存：{STOCK_TEXT[offer['stock']]} · 预计交付：{field_text(offer['delivery'] or '厂商未公开')}",
         f"官方购买入口：{field_text(offer['url'])}",
     ))
