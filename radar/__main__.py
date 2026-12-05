@@ -98,7 +98,7 @@ def near_misses(assessed, filters, limit=3):
             else:
                 gap += 1
         price_rank = offer.monthly_cents if offer.monthly_cents is not None else float("inf")
-        rank = (len(reasons), gap, filters.priority_for(offer.datacenter), price_rank, offer.model, offer.datacenter)
+        rank = (filters.priority_for(offer.datacenter), len(reasons), gap, price_rank, offer.model, offer.datacenter)
         candidates.append((rank, offer, reasons))
     shown = set()
     for _, offer, reasons in sorted(candidates, key=lambda item: item[0]):
@@ -115,12 +115,14 @@ def report(provider, offers, error, filters):
     if error:
         print(f"{name}：采集失败（{error}）", file=sys.stderr, flush=True)
         return
+    offers = {oid: offer for oid, offer in offers.items() if filters.priority_for(offer.datacenter) is not None}
     stocks = Counter(offer.stock for offer in offers.values())
     assessed = [(offer, filters.rejection_reasons(offer)) for offer in offers.values()
                 if offer.stock in AVAILABLE or offer.stock == "selectable"]
     matched = [offer for offer, reasons in assessed if offer.stock in AVAILABLE and not reasons]
     totals = "、".join(f"{label} {stocks[code]}" for code, label in STOCK_TEXT.items() if stocks[code])
-    print(f"{name}：已解析 {len(offers)} 项，符合条件且可订购 {len(matched)} 项（{totals or '无报价'}）", flush=True)
+    print(f"{name}：地区范围内 {len(offers)} 项，符合条件且可订购 {len(matched)} 项（{totals or '无报价'}）",
+          flush=True)
     vat_adjusted = sum(offer.tax_note is not None for offer in offers.values())
     if vat_adjusted:
         print(f"{name}：{vat_adjusted} 项报价按官网目录税率换算为未税金额", flush=True)

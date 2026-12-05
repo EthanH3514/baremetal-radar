@@ -107,20 +107,44 @@ class TieredFilterTests(unittest.TestCase):
 
     def test_priority_orders_notifications_and_selectable_offers_do_not_alert(self):
         base = offer("ADVANCE", "AMD EPYC 4345P", 19999, 19999, delivery="约 72 小时")
-        primary = replace(base, id="z", model="Primary", datacenter="nl-ams-1")
-        secondary = replace(base, id="a", model="Secondary", datacenter="sgp", stock="orderable")
+        primary = replace(base, id="z", model="Primary", datacenter="fra")
+        secondary = replace(base, id="b", model="Secondary", datacenter="pl-waw-2", stock="orderable")
+        third = replace(base, id="a", model="Third", datacenter="hel1")
         selectable = replace(base, id="q", model="Selectable", datacenter="fsn1", stock="selectable")
         ignored = replace(base, id="x", model="Ignored", datacenter="bhs")
         state = new_state()
-        items = {item.id: item for item in (primary, secondary, selectable, ignored)}
+        items = {item.id: item for item in (primary, secondary, third, selectable, ignored)}
         update_inventory(state, "ovhcloud", items, self.filters, "2026-12-06T05:00:00+00:00")
         keys, message = next(batches(state))
-        self.assertEqual(keys, ["ovhcloud:z", "ovhcloud:a"])
+        self.assertEqual(keys, ["ovhcloud:z", "ovhcloud:b", "ovhcloud:a"])
+        self.assertEqual(self.filters.priority_for("nl-ams-1"), 1)
+        self.assertEqual(self.filters.priority_for("gra"), 1)
         self.assertIn("高性能 · PassMark", message)
         self.assertIn("前三个月预估：799.96 EUR", message)
         self.assertIn("最低 1 个月", message)
         self.assertIn("约 72 小时", message)
         self.assertEqual(self.filters.rejection_reason(ignored), "region")
+
+    def test_outside_europe_leaves_inventory_and_diagnostics(self):
+        base = offer("ADVANCE", "AMD EPYC 4345P", 19999, 19999)
+        asian = {dc: replace(base, id=dc, model=dc, datacenter=dc) for dc in ("hkg", "sgp", "tyo")}
+        all_offers = {base.id: base, **asian}
+        previous_filter = replace(self.filters, region_priority=(("de", "fr", "nl"),
+                                                                 ("europe", "tokyo", "singapore", "hong_kong")))
+        self.assertEqual(previous_filter.priority_for("waw"), 1)
+        state = new_state()
+        time = "2026-12-06T05:00:00+00:00"
+        update_inventory(state, "ovhcloud", all_offers, previous_filter, time)
+        self.assertEqual(set(state["inventory"]["ovhcloud"]), set(all_offers))
+        update_inventory(state, "ovhcloud", all_offers, self.filters, time)
+        self.assertEqual(set(state["inventory"]["ovhcloud"]), {base.id})
+        self.assertEqual(set(state["pending"]), {f"ovhcloud:{base.id}"})
+        self.assertFalse(any(event["to"] == "unlisted" for event in state["events"]))
+        capture = StringIO()
+        with redirect_stdout(capture):
+            report("ovhcloud", all_offers, None, self.filters)
+        self.assertIn("地区范围内 1 项", capture.getvalue())
+        self.assertTrue(all(dc not in capture.getvalue() for dc in asian))
 
     def test_missing_quote_fields_and_delivery_status_flaps_do_not_requeue(self):
         item = offer("EPYC", "AMD EPYC 4345P", 19999, 10000)

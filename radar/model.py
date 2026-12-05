@@ -13,15 +13,16 @@ PROVIDERS = {"hetzner": "Hetzner 拍卖", "hetzner_standard": "Hetzner 标准机
              "scaleway": "Scaleway", "ovhcloud": "OVHcloud"}
 TIER_NAMES = {"modern": "高性能", "value": "均衡性能", "legacy": "基础性能"}
 REGIONS = {
-    "de": "德国", "fr": "法国", "nl": "荷兰", "europe": "欧洲其他地区",
+    "de": "德国", "fr": "法国", "nl": "荷兰", "de_neighbors": "其他德国邻国", "europe": "欧洲其他地区",
     "tokyo": "东京", "singapore": "新加坡", "hong_kong": "香港",
 }
 REGION_PREFIXES = {
     "de": ("de-", "fsn", "nbg", "fra", "lim"),
     "fr": ("fr-", "gra", "rbx", "sbg", "eu-west-par", "par"),
     "nl": ("nl-", "ams"),
-    "europe": ("pl-", "waw", "fi-", "hel", "gb-", "uk-", "lon", "eri", "it-", "mil", "eu-south-mil",
-               "es-", "be-", "ch-", "pt-", "se-", "no-", "dk-", "at-", "ie-", "cz-", "gr-"),
+    "de_neighbors": ("pl-", "waw", "at-", "be-", "ch-", "cz-", "dk-", "lu-"),
+    "europe": ("fi-", "hel", "gb-", "uk-", "lon", "eri", "it-", "mil", "eu-south-mil",
+               "es-", "pt-", "se-", "no-", "ie-", "gr-"),
     "tokyo": ("tyo", "nrt", "jp-tyo", "ap-northeast-tyo", "tokyo"),
     "singapore": ("sgp", "sg-", "ap-southeast-sgp", "singapore"),
     "hong_kong": ("hkg", "hk-", "ap-east-hkg", "hong-kong"),
@@ -136,7 +137,9 @@ class Filters:
         if not self.region_priority:
             return 0
         region = datacenter_region(datacenter)
-        return next((index for index, group in enumerate(self.region_priority) if region in group), None)
+        # Keep older configs that group all of these neighboring countries under EUROPE.
+        tags = {region, "europe"} if region == "de_neighbors" else {region}
+        return next((index for index, group in enumerate(self.region_priority) if tags.intersection(group)), None)
 
     def budget_for(self, tier: str | None) -> TierBudget | None:
         if not self.budgets:

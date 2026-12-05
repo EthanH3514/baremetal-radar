@@ -9,7 +9,7 @@ require_net_price = true
 cpu_contains = []
 cpu_models = []
 datacenters = []
-region_priority = [["DE", "FR", "NL"], ["EUROPE", "TOKYO", "SINGAPORE", "HONG_KONG"]]
+region_priority = [["DE"], ["FR", "NL", "DE_NEIGHBORS"], ["EUROPE"]]
 
 [filter.cpu_thresholds.modern]
 single = 3500

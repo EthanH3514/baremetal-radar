@@ -78,13 +78,13 @@ CPU 型号经过标准化，再从性能库读取 PassMark PerformanceTest V10 �
 
 优先采用厂商提供的原始未税金额。OVHcloud 只给出可读取的含税金额时，使用同一销售站和币种的官方目录税率还原未税价，分别处理月租和安装费。换算记录标注适用税率，前三个月成本也按未税金额计算。税率缺失、口径冲突或安装费无法核实时，相关报价进入诊断。订单税额以账户税务资料和厂商结账页为准。 [OVHcloud 目录税率字段](https://pkg.go.dev/github.com/ovh/sdk-go@v0.8.1/pkg/order#OrderCatalogPublicLocale) · [OVHcloud 账单字段](https://docs.ovhcloud.com/en/guides/account-and-service-management/managing-billing-payments-and-services/invoice-management)
 
-`region_priority` 默认优先德国、法国和荷兰，其次是欧洲其他地区、东京、新加坡和香港。监控保留源站各机房的采集结果，筛选和 Telegram 发送顺序使用这两级地区优先级。`datacenters = []` 表示地区范围内不限具体机房。设 `region_priority = []` 可移除地区条件。
+`region_priority` 默认只监控欧洲。德国排第一，法国、荷兰和其他已识别的德国邻国（例如波兰）排第二，欧洲其他已识别地区排第三。库存记录、诊断列表和 Telegram 通知使用该范围。`datacenters = []` 表示地区范围内不限具体机房。设 `region_priority = []` 可移除地区条件。
 
 | 厂商 | 采集范围和数据限制 |
 | --- | --- |
 | Hetzner | 拍卖报价计入所列 IPv4 费用，标准拍卖机无安装费。EX63、AX102 采集基础未税价格和官网可选机房，页面可选只进入诊断。各标准配置的实际库存、交付时间和选配 IPv4 金额以购买页为准。 [Server Auction](https://www.hetzner.com/sb/) · [拍卖 FAQ](https://docs.hetzner.com/robot/general/server-auction-faqs/) · [EX63](https://www.hetzner.com/dedicated-rootserver/ex63/) · [AX102](https://www.hetzner.com/dedicated-rootserver/ax102/) |
 | Scaleway | 采集法国、荷兰和波兰六个可用区的 Elastic Metal 标准月付报价。一次性费用取 API 的 `fee`。库存字段来自 Offers API，具体交付时间取决于该配置和机房。 [Offers API](https://www.scaleway.com/en/developers/api/elastic-metal/offers) · [库存说明](https://www.scaleway.com/en/docs/elastic-metal/reference-content/elastic-metal-stock-levels/) · [月付条款](https://www.scaleway.com/en/elastic-metal/) |
-| OVHcloud | 默认法国销售站 `FR`。销售站选择定价目录，库存由全球接口按计划、内存、数据盘、系统盘和机房匹配。实测法国目录包含法兰克福和新加坡的 EUR 报价。可用 `subsidiaries = ["FR", "DE", "NL", "SG"]` 替换单一 `subsidiary` 以查看其他市场，同硬件、机房和币种取列表中优先市场。库存接口中的 `1H-low` / `1H-high` 为即时库存，`24H`、`72H` 等表示延迟交付。 [定价目录](https://developers.eu.ovhcloud.com/reference/offers-services/orders/) · [库存 API](https://developers.eu.ovhcloud.com/reference/bare-metal-cloud/dedicated-servers/availability-ordering/) · [独服地区](https://www.ovhcloud.com/en-sg/bare-metal/regions-availability/) |
+| OVHcloud | 默认法国销售站 `FR`。销售站选择定价目录，库存按计划、内存、数据盘、系统盘和实际机房匹配，监控范围由 `region_priority` 决定。可用 `subsidiaries = ["FR", "DE", "NL"]` 替换单一 `subsidiary` 以查看其他市场，同硬件、机房和币种取列表中优先市场。库存接口中的 `1H-low` / `1H-high` 为即时库存，`24H`、`72H` 等表示延迟交付。 [定价目录](https://developers.eu.ovhcloud.com/reference/offers-services/orders/) · [库存 API](https://developers.eu.ovhcloud.com/reference/bare-metal-cloud/dedicated-servers/availability-ordering/) · [独服地区](https://www.ovhcloud.com/en-sg/bare-metal/regions-availability/) |
 | 后续供应商 | CPU 性能库已覆盖 Worldstream Ryzen 9 9900X。Worldstream 的起始促销价、标准月租和库存还需分开核实。Worldstream、Cherry Servers、Evolushost、Leaseweb、MEVSPACE、Clouvider 的库存适配器在验证只读来源和价目口径后逐步接入。 [Worldstream 的独立服务器目录](https://www.worldstream.com/en/dedicated-servers/) |
 
 符合筛选条件的报价首次出现、补货或月价下降时，Telegram 会收到通知。消息包含 CPU 档位和跑分、内存、NVMe 原始与 RAID 0 估算容量、公网带宽、标准月租、安装费、前三个月成本、合同期、机房、库存、交付和官网入口。GitHub Pages Dashboard 可以在后续版本读取规范化状态。

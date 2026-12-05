@@ -112,6 +112,9 @@ def update_inventory(state, provider, offers, filters, timestamp):
     old = state["inventory"].get(provider, {})
     current = {}
     for offer_id, offer in sorted(offers.items()):
+        priority = filters.priority_for(offer.datacenter)
+        if priority is None:
+            continue
         row = asdict(offer)
         row["nvme_drives_gb"] = list(offer.nvme_drives_gb)
         row["nvme_drives_bytes"] = list(offer.nvme_drives_bytes)
@@ -121,7 +124,7 @@ def update_inventory(state, provider, offers, filters, timestamp):
         tier = filters.cpu_tier(profile)
         row["cpu_profile"] = {**asdict(profile), "tier": tier} if tier else None
         row["region"] = datacenter_region(offer.datacenter)
-        row["region_priority"] = filters.priority_for(offer.datacenter)
+        row["region_priority"] = priority
         reasons = filters.rejection_reasons(offer)
         row["filter_rejection"] = next(iter(reasons), None)
         row["eligible"] = not reasons
@@ -138,6 +141,9 @@ def update_inventory(state, provider, offers, filters, timestamp):
 
     for offer_id in sorted(old.keys() - current.keys()):
         previous = old[offer_id]
+        state["pending"].pop(f"{provider}:{offer_id}", None)
+        if filters.priority_for(previous["datacenter"]) is None:
+            continue
         missing = previous.get("missing_since", timestamp)
         if datetime.fromisoformat(timestamp) - datetime.fromisoformat(missing) < timedelta(days=HISTORY_DAYS):
             current[offer_id] = {**previous, "stock": "unlisted", "missing_since": missing}
@@ -145,7 +151,6 @@ def update_inventory(state, provider, offers, filters, timestamp):
         if previous["stock"] != "unlisted":
             state["events"].append({"at": timestamp, "provider": provider, "offer": offer_id,
                                     "from": previous["stock"], "to": "unlisted"})
-        state["pending"].pop(f"{provider}:{offer_id}", None)
 
     state["inventory"][provider] = current
     state["providers"][provider] = {"last_attempt": timestamp, "last_success": timestamp, "failures": 0, "error": None}
