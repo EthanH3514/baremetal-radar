@@ -1,6 +1,6 @@
 [filter]
 currency = "EUR"
-max_monthly = 100
+max_monthly = 200
 min_ram_gib = 32
 min_nvme_gb = 480
 cpu_contains = []
