@@ -1,7 +1,7 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import re
@@ -289,14 +289,25 @@ def ovh_catalog_api(subsidiary):
     return "https://api.ca.ovhcloud.com/v1" if subsidiary in OVH_CA_MARKETS else OVH_URL
 
 
-def ovh_eco_monthly_plans(subsidiary):
+def ovh_eco_terms(subsidiary):
     query = urlencode({"ovhSubsidiary": subsidiary})
     catalog = get_json(f"{ovh_catalog_api(subsidiary)}/order/catalog/public/eco?{query}", timeout=OVH_TIMEOUT)
-    return {label(plan["planCode"]).lower() for plan in array(catalog["plans"])
-            if any(price["mode"] == "default" and "renew" in array(price["capacities"])
-                   and price["intervalUnit"] == "month" and unsigned_int(price["interval"]) == 1
-                   and unsigned_int(price["commitment"]) == 0
-                   for price in array(plan["pricings"]))}
+    monthly_plans = {label(plan["planCode"]).lower() for plan in array(catalog["plans"])
+                     if any(price["mode"] == "default" and "renew" in array(price["capacities"])
+                            and price["intervalUnit"] == "month" and unsigned_int(price["interval"]) == 1
+                            and unsigned_int(price["commitment"]) == 0
+                            for price in array(plan["pricings"]))}
+    locale = catalog.get("locale") or {}
+    currency = locale.get("currencyCode")
+    if not isinstance(currency, str):
+        return monthly_plans, {}
+    try:
+        tax_rate = Decimal(str(locale.get("taxRate")))
+    except InvalidOperation:
+        return monthly_plans, {}
+    if not tax_rate.is_finite() or not 0 <= tax_rate <= 100:
+        return monthly_plans, {}
+    return monthly_plans, {currency.upper(): tax_rate}
 
 
 def ovh_catalog_rows(catalog_name, subsidiary):
@@ -335,13 +346,13 @@ def ovh_catalog_rows(catalog_name, subsidiary):
     raise RequestFailed("OVHcloud 定价目录分页返回不完整")
 
 
-def ovh_money(raw):
+def ovh_money(raw, divisor=Decimal(1)):
     if raw is None:
         return None
     amount = unsigned_int(raw)
     if amount is None:
         raise ValueError("expected a nonnegative OVHcloud price")
-    return cents(Decimal(amount) / 100_000_000)
+    return cents(Decimal(amount) / (100_000_000 * divisor))
 
 
 def ovh_bandwidth(fields):
@@ -374,22 +385,45 @@ def ovh_included_bandwidth(row, regional, datacenter, *, eco):
     return minimum
 
 
-def ovh_offer_terms(row, price, *, monthly_plan=False):
+def ovh_offer_terms(row, price, *, monthly_plan=False, vat_rate=None):
     promotion = price.get("promotion") or {}
-    monthly = price.get("monthly")
-    standard_monthly = monthly is not None
+    raw_monthly, gross_monthly = price.get("monthly"), price.get("monthlyVat")
+    raw_setup, gross_setup = price.get("setup"), price.get("setupVat")
+    standard_monthly = raw_monthly is not None or gross_monthly is not None
     minimum = unsigned_int(price.get("minCommitment", row.get("minCommitment", 0 if monthly_plan else None)))
     if not standard_monthly and promotion.get("discountedMonthly") is not None:
-        monthly = promotion.get("discountedMonthly")
+        raw_monthly = promotion["discountedMonthly"]
         promotion_minimum = unsigned_int(promotion.get("minimumDuration"))
         minimum = max(minimum or 0, promotion_minimum or 0) or None
     # OVH's no-commitment option renews month to month.
     months = max(1, minimum) if minimum is not None else None
     standard_monthly = standard_monthly and months == 1
-    setup = price.get("setup")
-    if setup is None:
-        setup = (price.get("setupPromotion") or {}).get("originalSetup")
-    return ovh_money(monthly), ovh_money(setup), months, standard_monthly
+    if raw_setup is None:
+        raw_setup = (price.get("setupPromotion") or {}).get("originalSetup")
+    monthly, setup = ovh_money(raw_monthly), ovh_money(raw_setup)
+    tax = "未税" if monthly is not None else None
+    tax_note = None
+    if vat_rate is not None and (monthly is None or setup is None):
+        factor = 1 + vat_rate / 100
+        # A quote's published pair takes precedence over the sales catalog's default VAT rate.
+        pairs = ((unsigned_int(price.get(net)), unsigned_int(price.get(gross)))
+                 for net, gross in (("monthly", "monthlyVat"), ("setup", "setupVat")))
+        if all(abs(gross - net * factor) <= 1 for net, gross in pairs if net is not None and gross is not None):
+            converted = []
+            if monthly is None and gross_monthly is not None:
+                monthly = ovh_money(gross_monthly, factor)
+                tax = "未税"
+                converted.append("月租")
+            if monthly is not None and setup is None and gross_setup is not None:
+                setup = ovh_money(gross_setup, factor)
+                converted.append("安装费")
+            if converted:
+                tax_note = f"{'、'.join(converted)}按目录 VAT {vat_rate:f}% 换算"
+    if monthly is None and gross_monthly is not None:
+        monthly = ovh_money(gross_monthly)
+        setup = ovh_money(gross_setup)
+        tax = "含税"
+    return monthly, setup, months, standard_monthly, tax, tax_note
 
 
 def ovh_nvme(storage, system_storage, row):
@@ -424,7 +458,7 @@ def ovh_nvme(storage, system_storage, row):
     return None, ()
 
 
-def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco, market=None, monthly_plans=()):
+def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco, market=None, monthly_plans=(), vat_rates=None):
     offers = {}
     for row in rows:
         # Eco expands paid network options into separate prices for the same hardware.
@@ -466,13 +500,11 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco, market=
             if price.get("planCode") and price["planCode"].lower() != plan:
                 continue
             currency = price.get("currency", default.get("currency"))
-            monthly, setup, months, standard_monthly = ovh_offer_terms(row, price, monthly_plan=plan in monthly_plans)
-            tax = "未税" if monthly is not None else None
-            if monthly is None and price.get("monthlyVat") is not None:
-                monthly = ovh_money(price["monthlyVat"])
-                setup = ovh_money(price.get("setupVat"))
-                tax = "含税"
-                standard_monthly = months == 1
+            currency = label(currency).upper() if currency else None
+            rate = vat_rates.get(currency) if vat_rates else None
+            monthly, setup, months, standard_monthly, tax, tax_note = ovh_offer_terms(
+                row, price, monthly_plan=plan in monthly_plans, vat_rate=rate,
+            )
             bandwidth = ovh_included_bandwidth(row, regional, dc, eco=eco)
             contract = f"最低 {months} 个月" if months is not None else None
             if months == 1:
@@ -482,8 +514,8 @@ def ovh_offers(rows, stock_by_config, plan_suffixes, storefront, *, eco, market=
                 id=stable_id(plan, memory, storage, system_storage, dc), model=label(row["name"]),
                 cpu=cpu, cpu_performance="，".join(performance) or None,
                 ram_gib=int(ram) if ram is not None else None, nvme_gb=nvme_gb,
-                nvme_drives_gb=nvme_drives, currency=label(currency).upper() if currency else None,
-                monthly_cents=monthly, setup_cents=setup, tax=tax,
+                nvme_drives_gb=nvme_drives, currency=currency,
+                monthly_cents=monthly, setup_cents=setup, tax=tax, tax_note=tax_note,
                 contract=contract, datacenter=dc, stock=stock, delivery=delivery, url=storefront,
                 bandwidth_mbps=bandwidth, min_contract_months=months, standard_monthly=standard_monthly,
                 source="eco" if eco else "bare_metal", market=market,
@@ -540,7 +572,7 @@ def ovhcloud(subsidiary):
         availability = pool.submit(get_json, f"{OVH_URL}/dedicated/server/datacenter/availabilities", timeout=OVH_TIMEOUT)
         futures = {(market, catalog): pool.submit(list, ovh_catalog_rows(catalog, market))
                    for market in markets for catalog in catalogs}
-        futures.update({(market, "eco 合约"): pool.submit(ovh_eco_monthly_plans, market) for market in markets})
+        futures.update({(market, "eco 合约与税率"): pool.submit(ovh_eco_terms, market) for market in markets})
         try:
             stock, plan_suffixes = ovh_stock_index(availability.result())
         except RequestFailed as error:
@@ -560,11 +592,13 @@ def ovhcloud(subsidiary):
     seen_quotes = set()
     for market in markets:
         locale = OVH_LOCALES.get(market, "en")
+        monthly_plans, vat_rates = rows[market, "eco 合约与税率"]
         market_offers = ovh_offers(rows[market, "eco"], stock, plan_suffixes,
                                    f"https://eco.ovhcloud.com/{locale}/", eco=True, market=market,
-                                   monthly_plans=rows[market, "eco 合约"])
+                                   monthly_plans=monthly_plans, vat_rates=vat_rates)
         market_offers.update(ovh_offers(rows[market, "baremetalServers"], stock, plan_suffixes,
-                                        f"https://www.ovhcloud.com/{locale}/bare-metal/", eco=False, market=market))
+                                        f"https://www.ovhcloud.com/{locale}/bare-metal/", eco=False, market=market,
+                                        vat_rates=vat_rates))
         if not market_offers:
             raise RequestFailed(f"OVHcloud {market} 库存与定价目录未匹配到可解析的配置")
         for offer in market_offers.values():

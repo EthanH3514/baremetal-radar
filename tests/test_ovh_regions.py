@@ -1,9 +1,14 @@
+from decimal import Decimal
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from radar import providers
 from radar.http import RequestFailed
+from radar.model import load_config
+from radar.state import new_state, update_inventory
+from radar.telegram import batches
 
 
 def ovh_response(url, *, timeout):
@@ -86,10 +91,50 @@ class OvhRegionTests(unittest.TestCase):
             {"planCode": "install-only", "pricings": [{**monthly, "capacities": ["installation"]}]},
         ]}
         with patch("radar.providers.get_json", return_value=page):
-            self.assertEqual(providers.ovh_eco_monthly_plans("FR"), {"default-monthly"})
+            self.assertEqual(providers.ovh_eco_terms("FR"), ({"default-monthly"}, {}))
         price = {"monthly": 10_000_000_000, "setup": 2_000_000_000}
-        self.assertEqual(providers.ovh_offer_terms({}, price), (10000, 2000, None, False))
-        self.assertEqual(providers.ovh_offer_terms({}, price, monthly_plan=True), (10000, 2000, 1, True))
+        self.assertEqual(providers.ovh_offer_terms({}, price), (10000, 2000, None, False, "未税", None))
+        self.assertEqual(providers.ovh_offer_terms({}, price, monthly_plan=True),
+                         (10000, 2000, 1, True, "未税", None))
+
+    def test_gross_quote_uses_catalog_vat_and_keeps_published_net_fee(self):
+        def get(url, *, timeout):
+            data = ovh_response(url, timeout=timeout)
+            if "/public/eco?" in url:
+                data["locale"] = {"currencyCode": "EUR", "subsidiary": "FR", "taxRate": 20}
+            if "/formatted/baremetalServers?" in url:
+                row = data["servers"][0]
+                row["bandwidthMbps"] = 1000
+                row["pricesByDatacenter"]["gra"] = {
+                    "currency": "EUR", "monthlyVat": 12_000_000_000, "setup": 2_000_000_000,
+                    "promotion": {"discountedMonthly": 3_000_000_000, "minimumDuration": 12},
+                }
+                row["pricesByDatacenter"]["sbg"] = {
+                    "currency": "SGD", "monthlyVat": 12_000_000_000,
+                }
+            return data
+
+        with patch("radar.providers.get_json", side_effect=get):
+            offers = {offer.datacenter: offer for offer in providers.ovhcloud("FR").values()}
+        gra = offers["gra"]
+        self.assertEqual((gra.monthly_cents, gra.setup_cents, gra.first_three_months_cents), (10000, 2000, 32000))
+        self.assertEqual((gra.tax, gra.tax_note, gra.min_contract_months), ("未税", "月租按目录 VAT 20% 换算", 1))
+        self.assertEqual((offers["sbg"].monthly_cents, offers["sbg"].tax), (12000, "含税"))
+        filters, _, _ = load_config(Path("radar.toml"))
+        self.assertTrue(filters.matches(gra))
+        state = new_state()
+        update_inventory(state, "ovhcloud", {gra.id: gra}, filters, "2026-12-06T00:00:00+00:00")
+        _, message = next(batches(state))
+        self.assertIn("月租按目录 VAT 20% 换算", message)
+        self.assertIn("前三个月预估：320.00 EUR", message)
+
+    def test_setup_can_be_converted_without_changing_published_net_monthly(self):
+        price = {"monthly": 10_123_000_000, "monthlyVat": 12_147_600_000, "setupVat": 219_261_000}
+        terms = providers.ovh_offer_terms({}, price, monthly_plan=True, vat_rate=Decimal(20))
+        self.assertEqual(terms, (10123, 183, 1, True, "未税", "安装费按目录 VAT 20% 换算"))
+        conflict = {**price, "monthlyVat": 12_000_000_000}
+        terms = providers.ovh_offer_terms({}, conflict, monthly_plan=True, vat_rate=Decimal(20))
+        self.assertEqual(terms, (10123, None, 1, True, "未税", None))
 
     def test_scheduled_launch_has_its_own_nonorderable_status(self):
         self.assertEqual(providers.ovh_stock("comingSoon"), ("coming_soon", "即将上架"))

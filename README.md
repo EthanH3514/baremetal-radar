@@ -76,6 +76,8 @@ CPU 型号经过标准化，再从性能库读取 PassMark PerformanceTest V10 �
 
 前三个月成本按 **标准月租 × 3 + 一次性费用** 估算。默认最多接受 1 个月最低合同期。长期预付和首期促销报价、未知税费口径和条件所需字段缺失都会在诊断里显示。各销售站按原币读取，预算比较使用配置指定的币种，无自动汇率换算。
 
+优先采用厂商提供的原始未税金额。OVHcloud 只给出可读取的含税金额时，使用同一销售站和币种的官方目录税率还原未税价，分别处理月租和安装费。换算记录标注适用税率，前三个月成本也按未税金额计算。税率缺失、口径冲突或安装费无法核实时，相关报价进入诊断。订单税额以账户税务资料和厂商结账页为准。 [OVHcloud 目录税率字段](https://pkg.go.dev/github.com/ovh/sdk-go@v0.8.1/pkg/order#OrderCatalogPublicLocale) · [OVHcloud 账单字段](https://docs.ovhcloud.com/en/guides/account-and-service-management/managing-billing-payments-and-services/invoice-management)
+
 `region_priority` 默认优先德国、法国和荷兰，其次是欧洲其他地区、东京、新加坡和香港。监控保留源站各机房的采集结果，筛选和 Telegram 发送顺序使用这两级地区优先级。`datacenters = []` 表示地区范围内不限具体机房。设 `region_priority = []` 可移除地区条件。
 
 | 厂商 | 采集范围和数据限制 |

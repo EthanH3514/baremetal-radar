@@ -62,6 +62,7 @@ class Offer:
     source: str | None = None
     market: str | None = None
     nvme_drives_bytes: tuple[int, ...] = ()
+    tax_note: str | None = None
 
     @property
     def nvme_raid0_gb(self) -> int | None:

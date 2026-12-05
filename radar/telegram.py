@@ -94,12 +94,13 @@ def notification_text(state, notice):
     site = f"{region} · {offer['datacenter']}" if region else offer["datacenter"]
     if offer.get("market"):
         site += f" · 销售站 {offer['market']}"
+    tax = " · ".join(filter(None, (offer["tax"] or "税费待确认", offer.get("tax_note"))))
     return "\n".join((
         f"【{OFFER_EVENTS[kind]}】{name} · {field_text(offer['model'])}",
         f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(performance)}",
         f"内存：{ram} · NVMe：{nvme}",
         f"公网带宽：{bandwidth}",
-        f"价格：{price}/月（{field_text(offer['tax'] or '税费待确认')}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
+        f"价格：{price}/月（{field_text(tax)}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
         f"前三个月预估：{total} · 合同期限：{field_text(terms)} · 机房：{field_text(site)}",
         f"库存：{STOCK_TEXT[offer['stock']]} · 预计交付：{field_text(offer['delivery'] or '厂商未公开')}",
         f"官方购买入口：{field_text(offer['url'])}",

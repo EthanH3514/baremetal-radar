@@ -121,6 +121,9 @@ def report(provider, offers, error, filters):
     matched = [offer for offer, reasons in assessed if offer.stock in AVAILABLE and not reasons]
     totals = "、".join(f"{label} {stocks[code]}" for code, label in STOCK_TEXT.items() if stocks[code])
     print(f"{name}：已解析 {len(offers)} 项，符合条件且可订购 {len(matched)} 项（{totals or '无报价'}）", flush=True)
+    vat_adjusted = sum(offer.tax_note is not None for offer in offers.values())
+    if vat_adjusted:
+        print(f"{name}：{vat_adjusted} 项报价按官网目录税率换算为未税金额", flush=True)
     screened = Counter(reason for _, reasons in assessed for reason in reasons)
     if assessed:
         totals = "、".join(f"{FILTER_TEXT[reason]}={count}" for reason, count in screened.most_common())
@@ -152,8 +155,9 @@ def report(provider, offers, error, filters):
         bandwidth = f"{offer.bandwidth_mbps} Mbps" if offer.bandwidth_mbps is not None else "带宽待确认"
         term = f"最低 {offer.min_contract_months} 个月" if offer.min_contract_months is not None else "合同期待确认"
         labels = "、".join(FILTER_TEXT[reason] for reason in reasons)
+        tax = " · ".join(filter(None, (offer.tax or "税费待确认", offer.tax_note)))
         print(f"{name} 接近达标 {offer.model} · {offer.datacenter} · {cpu}："
-              f"{money(offer.monthly_cents, offer.currency)}/月（{offer.tax or '税费待确认'}），"
+              f"{money(offer.monthly_cents, offer.currency)}/月（{tax}），"
               f"安装费 {money(offer.setup_cents, offer.currency)}，"
               f"前三个月 {money(offer.first_three_months_cents, offer.currency)}，"
               f"{ram} · {disk} · {bandwidth} · {term}，{STOCK_TEXT.get(offer.stock, offer.stock)}，"

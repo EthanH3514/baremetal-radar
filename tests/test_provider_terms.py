@@ -57,11 +57,12 @@ class OvhProviderTermsTests(unittest.TestCase):
 
     def test_ovh_marks_campaign_only_and_long_term_prices(self):
         campaign = {"currency": "EUR", "promotion": {"discountedMonthly": 7_000_000_000, "minimumDuration": 12}}
-        self.assertEqual(providers.ovh_offer_terms({}, campaign), (7000, None, 12, False))
+        self.assertEqual(providers.ovh_offer_terms({}, campaign), (7000, None, 12, False, "未税", None))
         long_term = {"currency": "EUR", "monthly": 6_000_000_000}
-        self.assertEqual(providers.ovh_offer_terms({"minCommitment": 24}, long_term), (6000, None, 24, False))
+        self.assertEqual(providers.ovh_offer_terms({"minCommitment": 24}, long_term),
+                         (6000, None, 24, False, "未税", None))
         unspecified = {"currency": "EUR", "promotion": {"discountedMonthly": 7_000_000_000, "months": 12}}
-        self.assertEqual(providers.ovh_offer_terms({}, unspecified), (7000, None, None, False))
+        self.assertEqual(providers.ovh_offer_terms({}, unspecified), (7000, None, None, False, "未税", None))
 
     def test_ovh_uses_sustained_bandwidth_when_eco_plan_can_burst(self):
         row = {"bandwidthMbps": 1000, "bandwidthAddon": {"planCode": "traffic-25tb-250-burst1g-24risegame-apac"}}
