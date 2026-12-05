@@ -75,7 +75,8 @@ def notification_text(state, notice):
     price = field_text(money(offer["monthly_cents"], currency))
     if kind == "cheaper":
         price = f"{field_text(money(notice['previous_cents'], currency))} → {price}"
-    nvme = f"{field_text(offer['nvme_gb'])} GB"
+    ram = f"{field_text(offer['ram_gib'])} GiB" if offer["ram_gib"] is not None else "未公开"
+    nvme = f"{field_text(offer['nvme_gb'])} GB" if offer["nvme_gb"] is not None else "未公开"
     if offer.get("nvme_raid0_gb"):
         nvme += f" · RAID 0 估算：{field_text(offer['nvme_raid0_gb'])} GB"
     performance = offer['cpu_performance'] or '厂商未公开'
@@ -96,7 +97,7 @@ def notification_text(state, notice):
     return "\n".join((
         f"【{OFFER_EVENTS[kind]}】{name} · {field_text(offer['model'])}",
         f"CPU：{field_text(offer['cpu'])} · 性能：{field_text(performance)}",
-        f"内存：{field_text(offer['ram_gib'])} GiB · NVMe：{nvme}",
+        f"内存：{ram} · NVMe：{nvme}",
         f"公网带宽：{bandwidth}",
         f"价格：{price}/月（{field_text(offer['tax'] or '税费待确认')}） · 安装费：{field_text(money(offer['setup_cents'], currency))}",
         f"前三个月预估：{total} · 合同期限：{field_text(terms)} · 机房：{field_text(site)}",

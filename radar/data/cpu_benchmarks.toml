@@ -19,6 +19,7 @@ amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
 "AMD EPYC 4465P" = "https://www.cpubenchmark.net/cpu.php?id=6748"
 "AMD EPYC 4584PX" = "https://www.cpubenchmark.net/cpu.php?id=6075"
 "AMD EPYC 4585PX" = "https://www.cpubenchmark.net/cpu.php?id=6749"
+"AMD EPYC 7313P" = "https://www.cpubenchmark.net/cpu.php?id=4407"
 "AMD EPYC 8224P" = "https://www.cpubenchmark.net/cpu.php?id=5939"
 "AMD EPYC 9124" = "https://www.cpubenchmark.net/cpu.php?id=5451"
 "AMD EPYC 9135" = "https://www.cpubenchmark.net/cpu.php?id=6405"
@@ -29,6 +30,7 @@ amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
 "AMD EPYC 9554" = "https://www.cpubenchmark.net/cpu.php?id=5304"
 "AMD EPYC 9555" = "https://www.cpubenchmark.net/cpu.php?id=6455"
 "AMD EPYC 9565" = "https://www.cpubenchmark.net/cpu.php?id=6769"
+"AMD EPYC 9575F" = "https://www.cpubenchmark.net/cpu.php?id=6317"
 "AMD EPYC 9654" = "https://www.cpubenchmark.net/cpu.php?id=5088"
 "AMD EPYC 9655" = "https://www.cpubenchmark.net/cpu.php?id=6404"
 "AMD EPYC 9755" = "https://www.cpubenchmark.net/cpu.php?id=6702"
@@ -178,6 +180,8 @@ amd_cpu_mark_chart = "https://www.cpubenchmark.net/cpu-list/amd"
 "AMD EPYC 7232P" = [1782, 17712]
 
 [additional]
+"AMD EPYC 7313P" = [2576, 40325]
+"AMD EPYC 9575F" = [4176, 148066]
 "AMD Ryzen 5 PRO 3600" = [2514, 17236]
 "AMD Ryzen 7 PRO 3700" = [2673, 22645]
 "AMD Ryzen 7 PRO 8700GE" = [3856, 27915]

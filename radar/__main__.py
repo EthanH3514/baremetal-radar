@@ -63,7 +63,7 @@ def near_misses(assessed, filters, limit=3):
             continue
         profile = lookup_cpu(offer.cpu)
         tier = filters.cpu_tier(profile)
-        budget = filters.budgets.get(tier) if filters.budgets else None
+        budget = filters.budget_for(tier)
         storage = offer.nvme_raid0_gb if filters.nvme_raid0 else offer.nvme_gb
         minimums = {
             "ram": (offer.ram_gib, filters.min_ram_gib),
@@ -76,7 +76,7 @@ def near_misses(assessed, filters, limit=3):
         }
         if budget:
             maximums.update({
-                f"monthly_{tier}": (offer.monthly_cents, budget.max_monthly_cents),
+                f"monthly_{tier}" if tier else "monthly": (offer.monthly_cents, budget.max_monthly_cents),
                 "setup": (offer.setup_cents, budget.max_setup_cents),
                 "three_months": (offer.first_three_months_cents, budget.max_three_months_cents),
             })

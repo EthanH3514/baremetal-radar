@@ -137,6 +137,19 @@ class Filters:
         region = datacenter_region(datacenter)
         return next((index for index, group in enumerate(self.region_priority) if region in group), None)
 
+    def budget_for(self, tier: str | None) -> TierBudget | None:
+        if not self.budgets:
+            return None
+        if tier is not None:
+            return self.budgets[tier]
+        # Without a CPU tier, only report costs that exceed every tier's cap.
+        budgets = self.budgets.values()
+        setup = [budget.max_setup_cents for budget in budgets]
+        total = [budget.max_three_months_cents for budget in budgets]
+        return TierBudget(max(budget.max_monthly_cents for budget in budgets),
+                          max(setup) if None not in setup else None,
+                          max(total) if None not in total else None)
+
     def rejection_reasons(self, offer: Offer) -> tuple[str, ...]:
         reasons = []
         if offer.currency is None:
@@ -191,14 +204,14 @@ class Filters:
             elif offer.min_contract_months > self.max_contract_months:
                 reasons.append("contract")
 
-        budget = self.budgets[tier] if self.budgets and tier else None
+        budget = self.budget_for(tier)
         monthly_limit = budget.max_monthly_cents if budget else self.max_monthly_cents
         comparable_price = (offer.currency == self.currency and not nonstandard
                             and (not self.require_net_price or offer.tax == "未税"))
         if offer.monthly_cents is None:
             reasons.append("monthly_unknown")
         elif comparable_price and monthly_limit is not None and offer.monthly_cents > monthly_limit:
-            reasons.append(f"monthly_{tier}" if budget else "monthly")
+            reasons.append(f"monthly_{tier}" if budget and tier else "monthly")
         if budget and (budget.max_setup_cents is not None or budget.max_three_months_cents is not None):
             if offer.setup_cents is None:
                 reasons.append("setup_unknown")

@@ -143,6 +143,13 @@ class TieredFilterTests(unittest.TestCase):
         self.assertIn("公网带宽=1", output)
         self.assertLess(output.index("接近达标 Closest"), output.index("接近达标 Other"))
 
+    def test_unknown_cpu_does_not_hide_costs_that_exceed_all_tiers(self):
+        item = offer("GPU", "Unknown CPU QX", 1_999_999, 1_999_999)
+        self.assertEqual(self.filters.rejection_reasons(item),
+                         ("cpu_unknown", "monthly", "setup", "three_months"))
+        within_best_tier = replace(item, monthly_cents=23000, setup_cents=0)
+        self.assertEqual(self.filters.rejection_reasons(within_best_tier), ("cpu_unknown",))
+
     def test_unknown_cpu_report_and_same_snapshot_comparison(self):
         known = offer("EX63", "Intel Core Ultra 7 265", 13000, oid="known")
         expensive_legacy = offer("i7", "Intel Core i7-8700", 13000, oid="legacy")
