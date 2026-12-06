@@ -282,7 +282,7 @@ def main():
         parser.error("--provider 和 --baseline-config 只能与 check 一起使用")
     try:
         if args.command == "test-telegram":
-            Telegram().send("【测试通知】Baremetal Radar 的 Telegram 通道已连通。")
+            Telegram().send("✅ <b>Telegram 已连通</b>\nBaremetal Radar 会在库存或价格有符合条件的变化时通知你。")
             print("Telegram 已确认测试通知。")
             return 0
         if args.command == "chat-id":

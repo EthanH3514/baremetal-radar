@@ -337,6 +337,8 @@ class TelegramTests(unittest.TestCase):
         sender.send("测试")
         sleep.assert_called_once_with(2)
         self.assertEqual(request.call_args.args[1], "sendMessage")
+        self.assertEqual(request.call_args.args[2]["parse_mode"], "HTML")
+        self.assertEqual(request.call_args.args[2]["link_preview_options"], {"is_disabled": True})
         request.side_effect = None
         request.return_value = {"chat": {"id": -100}}
         with self.assertRaises(RequestFailed):
