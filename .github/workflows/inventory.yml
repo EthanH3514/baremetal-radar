@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Monitor, check providers, send inventory to Telegram, or test Telegram
+        description: Monitor, check providers, send or pin inventory in Telegram, or test Telegram
         type: choice
         required: true
         default: monitor
@@ -14,6 +14,7 @@ on:
           - monitor
           - check
           - telegram-check
+          - telegram-status
           - telegram-test
       baseline_sha:
         description: Optional commit SHA for comparing its filter with the current filter in check mode
@@ -26,7 +27,7 @@ jobs:
   monitor:
     if: >-
       (github.event_name == 'schedule' && vars.BAREMETAL_RADAR_SCHEDULE != 'paused') ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'monitor' &&
+      (github.event_name == 'workflow_dispatch' && (inputs.mode == 'monitor' || inputs.mode == 'telegram-status') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -43,10 +44,16 @@ jobs:
       - name: Monitor inventory and deliver notifications
         env:
           PYTHONUTF8: '1'
+          PIN_TELEGRAM_STATUS: ${{ inputs.mode == 'telegram-status' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCALEWAY_SECRET_KEY: ${{ secrets.SCALEWAY_SECRET_KEY }}
-        run: python -m radar run --poll-telegram
+        run: |
+          if [[ "$PIN_TELEGRAM_STATUS" == "true" ]]; then
+            python -m radar telegram-status
+          else
+            python -m radar run --poll-telegram
+          fi
 
   check:
     if: >-

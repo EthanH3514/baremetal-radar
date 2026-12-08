@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from html import escape, unescape
 import os
 import re
@@ -36,23 +37,41 @@ class Telegram:
         if not re.fullmatch(r"-?[0-9]+", self.chat_id) or int(self.chat_id) == 0:
             raise RequestFailed("请配置数字格式的 TELEGRAM_CHAT_ID")
 
-    def send(self, message):
-        payload = {
+    def _message_payload(self, message):
+        return {
             "chat_id": self.chat_id, "text": message, "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
         }
+
+    def send(self, message):
+        payload = self._message_payload(message)
         for attempt in range(3):
             try:
                 result = telegram_request(self.token, "sendMessage", payload)
-                if not isinstance(result, dict) or type(result.get("message_id")) is not int:
-                    raise RequestFailed("Telegram 响应缺少消息 ID")
-                return
+                message_id = result.get("message_id") if isinstance(result, dict) else None
+                if type(message_id) is not int or message_id <= 0:
+                    raise RequestFailed("Telegram 响应缺少有效的消息 ID")
+                return message_id
             except RequestFailed as error:
                 delay = error.retry_after if error.retry_after is not None else 2**attempt
                 # A 429 explicitly rejects the send. Ambiguous outcomes are retried on the next run.
                 if attempt == 2 or error.status != 429 or delay > 8:
                     raise
                 time.sleep(delay)
+
+    def edit(self, message_id, message):
+        payload = {**self._message_payload(message), "message_id": message_id}
+        result = telegram_request(self.token, "editMessageText", payload)
+        edited_id = result.get("message_id") if isinstance(result, dict) else None
+        if type(edited_id) is not int or edited_id != message_id:
+            raise RequestFailed("Telegram 未确认编辑目标消息")
+
+    def pin(self, message_id):
+        result = telegram_request(self.token, "pinChatMessage", {
+            "chat_id": self.chat_id, "message_id": message_id, "disable_notification": True,
+        })
+        if result is not True:
+            raise RequestFailed("Telegram 未确认置顶消息")
 
     def check_requests(self):
         updates = telegram_request(self.token, "getUpdates", {"allowed_updates": list(UPDATE_TYPES), "timeout": 0})
@@ -128,7 +147,7 @@ def message_size(text):
     return len(visible.encode("utf-16-le")) // 2
 
 
-def query_summary(results, filters):
+def query_summary(results, filters, *, checked_at=None):
     matches = []
     coverage = []
     successful = 0
@@ -142,7 +161,11 @@ def query_summary(results, filters):
         coverage.append(f"{name} · {len(eligible)} 项")
         matches.extend((name, offer) for offer in eligible)
 
-    lines = ["🔎 <b>当前库存查询</b>"]
+    if checked_at is None:
+        lines = ["🔎 <b>当前库存查询</b>"]
+    else:
+        scanned_at = datetime.fromisoformat(checked_at).astimezone(timezone.utc)
+        lines = ["🔎 <b>最近库存</b>", f"最近扫描 {scanned_at:%Y-%m-%d %H:%M:%S} UTC"]
     if matches:
         lines.append(f"符合当前筛选且可订购 · <b>{len(matches)} 项</b>")
     elif not successful:

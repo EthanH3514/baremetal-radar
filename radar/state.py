@@ -43,6 +43,9 @@ def parse_state(data):
     query_ids = value.get("telegram_query_ids", [])
     if not isinstance(query_ids, list) or any(type(update_id) is not int or update_id < 0 for update_id in query_ids):
         raise ValueError("invalid Telegram query IDs")
+    status_id = value.get("telegram_status_message_id")
+    if status_id is not None and (type(status_id) is not int or status_id <= 0):
+        raise ValueError("invalid Telegram status message ID")
     return value
 
 

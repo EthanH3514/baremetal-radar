@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from radar.__main__ import reply_to_checks, run_monitor, telegram_check
+from radar.__main__ import reply_to_checks, run_monitor, telegram_check, telegram_status
 from radar.http import RequestFailed
 from radar.model import Offer, load_config
 from radar.state import new_state, parse_state
@@ -107,3 +107,41 @@ class TelegramQueryTests(unittest.TestCase):
         collect.assert_called_once_with(CONFIG)
         bot.return_value.check_requests.assert_not_called()
         self.assertIn("当前库存查询", bot.return_value.send.call_args.args[0])
+
+    @patch("radar.__main__.collect", return_value=RESULTS)
+    @patch("radar.__main__.Telegram")
+    @patch("radar.__main__.StateBranch")
+    def test_status_setup_saves_card_and_updates_it_on_subsequent_setup(self, branch, telegram, collect):
+        state = new_state()
+        store, bot = branch.return_value, telegram.return_value
+        store.load.return_value = state
+        bot.send.return_value = 42
+        actions = []
+        bot.send.side_effect = lambda _: actions.append("send") or 42
+        store.save.side_effect = lambda _: actions.append("save")
+        bot.pin.side_effect = lambda _: actions.append("pin")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(telegram_status(CONFIG), 0)
+            self.assertEqual(telegram_status(CONFIG), 0)
+        self.assertEqual(actions, ["send", "save", "pin", "pin"])
+        self.assertEqual(state["telegram_status_message_id"], 42)
+        self.assertEqual(bot.edit.call_args.args[0], 42)
+        self.assertIn("最近库存", bot.edit.call_args.args[1])
+        self.assertEqual(collect.call_count, 2)
+
+    @patch("radar.__main__.collect", return_value=[("ovhcloud", {}, None)])
+    @patch("radar.__main__.Telegram")
+    @patch("radar.__main__.StateBranch")
+    def test_scheduled_monitor_edits_the_status_card_without_sending_a_new_one(self, branch, telegram, collect):
+        state = new_state()
+        state["telegram_status_message_id"] = 42
+        branch.return_value.load.return_value = state
+        bot = telegram.return_value
+        with redirect_stdout(StringIO()):
+            self.assertEqual(run_monitor(CONFIG), 0)
+        bot.send.assert_not_called()
+        bot.pin.assert_not_called()
+        bot.edit.assert_called_once()
+        self.assertEqual(bot.edit.call_args.args[0], 42)
+        self.assertIn("当前没有符合筛选条件", bot.edit.call_args.args[1])
+        collect.assert_called_once_with(CONFIG)

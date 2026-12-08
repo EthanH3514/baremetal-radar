@@ -275,6 +275,11 @@ def run_monitor(config, *, poll_telegram=False):
     notifications_ok = deliver(store, state, telegram)
     if poll_telegram and notifications_ok:
         notifications_ok = reply_to_checks(store, state, telegram, results, filters)
+    if notifications_ok and (message_id := state.get("telegram_status_message_id")):
+        try:
+            telegram.edit(message_id, query_summary(results, filters, checked_at=timestamp))
+        except RequestFailed as error:
+            print(f"Telegram 库存卡片更新失败（{error}）。", file=sys.stderr)
     return 0 if all_ok and notifications_ok else 1
 
 
@@ -285,6 +290,29 @@ def telegram_check(config):
         report(provider, offers, error, config[0])
     telegram.send(query_summary(results, config[0]))
     print("Telegram 已确认发送库存查询结果。", flush=True)
+    return int(any(error for _, _, error in results))
+
+
+def telegram_status(config):
+    store = StateBranch()
+    state = store.load()
+    telegram = Telegram()
+    results = list(collect(config))
+    summary = query_summary(results, config[0], checked_at=now_utc())
+    message_id = state.get("telegram_status_message_id")
+    if message_id is not None:
+        try:
+            telegram.edit(message_id, summary)
+        except RequestFailed as error:
+            if error.status != 400:
+                raise
+            message_id = None
+    if message_id is None:
+        message_id = telegram.send(summary)
+        state["telegram_status_message_id"] = message_id
+        store.save(state)
+    telegram.pin(message_id)
+    print("Telegram 已确认置顶最近库存卡片。", flush=True)
     return int(any(error for _, _, error in results))
 
 
@@ -321,7 +349,7 @@ def chat_ids():
 
 def main():
     parser = argparse.ArgumentParser(description="Baremetal Radar")
-    parser.add_argument("command", choices=("run", "check", "telegram-check", "test-telegram", "chat-id"))
+    parser.add_argument("command", choices=("run", "check", "telegram-check", "telegram-status", "test-telegram", "chat-id"))
     parser.add_argument("--config", type=Path, default=Path("radar.toml"))
     parser.add_argument("--provider", choices=PROVIDERS)
     parser.add_argument("--baseline-config", type=Path)
@@ -344,6 +372,8 @@ def main():
             return check(config, args.provider, baseline)
         if args.command == "telegram-check":
             return telegram_check(config)
+        if args.command == "telegram-status":
+            return telegram_status(config)
         return run_monitor(config, poll_telegram=args.poll_telegram)
     except (RequestFailed, RuntimeError) as error:
         print(str(error), file=sys.stderr)
