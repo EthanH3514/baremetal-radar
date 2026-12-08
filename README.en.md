@@ -63,9 +63,16 @@ The default `region_priority` covers recognized European locations. Germany come
    | --- | --- |
    | `telegram-test` | Sends a test message to verify the bot and chat ID. |
    | `check` | Runs the unit tests and prints a read-only report from the provider APIs. |
+   | `telegram-check` | Starts a read-only inventory check on demand and sends the report to the configured Telegram chat. |
    | `monitor` | Updates the `state` branch and sends alerts. The first successful poll for each source can alert on offers that already match. |
 
 Once you've verified the setup, delete `BAREMETAL_RADAR_SCHEDULE` to start scheduled monitoring every five minutes on the default branch. Set it back to `paused` to pause the schedule again. [GitHub schedule behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+### Check stock on demand
+
+Send `/check` in the configured Telegram chat. In a group, use `/check@YourBotUsername`. The next inventory run reads the command and reports the number of matches per provider and up to three offers, ordered by preferred location and monthly price. You get a reply even when inventory stays the same.
+
+Telegram commands wait for the next monitoring run. To request a check directly, choose `telegram-check` from **Actions → Baremetal Radar → Run workflow**. Use a dedicated bot with its webhook unset so the monitor can poll for commands. [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates)
 
 ## Data and privacy
 

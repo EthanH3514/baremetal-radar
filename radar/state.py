@@ -40,6 +40,9 @@ def parse_state(data):
         if parsed.utcoffset() != timedelta(0):
             raise ValueError("invalid Telegram retry time")
         value["telegram_retry_at"] = parsed.isoformat()
+    query_ids = value.get("telegram_query_ids", [])
+    if not isinstance(query_ids, list) or any(type(update_id) is not int or update_id < 0 for update_id in query_ids):
+        raise ValueError("invalid Telegram query IDs")
     return value
 
 
@@ -223,7 +226,7 @@ def trim_history(state, timestamp):
 
 
 def should_save(previous, current, timestamp):
-    if any(previous[key] != current[key] for key in current if key != "providers"):
+    if any(previous.get(key) != current[key] for key in current if key != "providers"):
         return True
     for provider in PROVIDERS:
         before = previous["providers"].get(provider, {})

@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Monitor, check provider APIs, or send a Telegram test message
+        description: Monitor, check providers, send inventory to Telegram, or test Telegram
         type: choice
         required: true
         default: monitor
         options:
           - monitor
           - check
+          - telegram-check
           - telegram-test
       baseline_sha:
         description: Optional commit SHA for comparing its filter with the current filter in check mode
@@ -45,10 +46,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SCALEWAY_SECRET_KEY: ${{ secrets.SCALEWAY_SECRET_KEY }}
-        run: python -m radar run
+        run: python -m radar run --poll-telegram
 
   check:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'check' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: >-
+      github.event_name == 'workflow_dispatch' && (inputs.mode == 'check' || inputs.mode == 'telegram-check') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
@@ -61,9 +64,10 @@ jobs:
         with:
           python-version: '3.11'
       - name: Run unit tests
+        if: inputs.mode == 'check'
         run: python -m unittest discover -s tests -v
       - name: Read previous filter configuration
-        if: inputs.baseline_sha != ''
+        if: inputs.mode == 'check' && inputs.baseline_sha != ''
         env:
           BASELINE_SHA: ${{ inputs.baseline_sha }}
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +79,7 @@ jobs:
           gh api -H 'Accept: application/vnd.github.raw+json' \
             "repos/$GITHUB_REPOSITORY/contents/radar.toml?ref=$BASELINE_SHA" > "$RUNNER_TEMP/radar-baseline.toml"
       - name: Check the live provider APIs
+        if: inputs.mode == 'check'
         env:
           PYTHONUTF8: '1'
           SCALEWAY_SECRET_KEY: ${{ secrets.SCALEWAY_SECRET_KEY }}
@@ -84,6 +89,14 @@ jobs:
           else
             python -m radar check
           fi
+      - name: Send current inventory to Telegram
+        if: inputs.mode == 'telegram-check'
+        env:
+          PYTHONUTF8: '1'
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCALEWAY_SECRET_KEY: ${{ secrets.SCALEWAY_SECRET_KEY }}
+        run: python -m radar telegram-check
 
   telegram-test:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'telegram-test' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)

@@ -17,7 +17,7 @@ from .hetzner_regular import hetzner_regular
 from .http import RequestFailed
 from .model import AVAILABLE, PROVIDERS, REGIONS, STOCK_TEXT, datacenter_region, load_config
 from .state import DELIVERY_LIMIT, StateBranch, now_utc, provider_failed, should_save, trim_history, update_inventory
-from .telegram import Telegram, batches, money, telegram_request
+from .telegram import Telegram, batches, money, query_summary, telegram_request
 
 
 FILTER_TEXT = {
@@ -184,6 +184,14 @@ def compare_filters(offers, before, after):
     }
 
 
+def record_telegram_retry(store, state, error):
+    if error.retry_after:
+        state["telegram_retry_at"] = (
+            datetime.fromisoformat(now_utc()) + timedelta(seconds=error.retry_after)
+        ).isoformat()
+        store.save(state)
+
+
 def deliver(store, state, telegram):
     retry_at = state["telegram_retry_at"]
     for index, (keys, text) in enumerate(islice(batches(state), 10)):
@@ -195,11 +203,7 @@ def deliver(store, state, telegram):
         try:
             telegram.send(text)
         except RequestFailed as error:
-            if error.retry_after:
-                state["telegram_retry_at"] = (
-                    datetime.fromisoformat(now_utc()) + timedelta(seconds=error.retry_after)
-                ).isoformat()
-                store.save(state)
+            record_telegram_retry(store, state, error)
             print(f"Telegram 发送失败（{error}），待发送通知已保留。", file=sys.stderr)
             return False
         timestamp = now_utc()
@@ -216,14 +220,45 @@ def deliver(store, state, telegram):
     return True
 
 
-def run_monitor(config):
+def reply_to_checks(store, state, telegram, results, filters):
+    retry_at = state["telegram_retry_at"]
+    if retry_at and retry_at > now_utc():
+        return True
+    try:
+        offset, commands = telegram.check_requests()
+    except RequestFailed as error:
+        print(f"读取 Telegram 查询命令失败（{error}）。", file=sys.stderr)
+        return True
+    if offset is None:
+        return True
+    answered = state.get("telegram_query_ids", [])
+    if set(commands).difference(answered):
+        try:
+            telegram.send(query_summary(results, filters))
+        except RequestFailed as error:
+            record_telegram_retry(store, state, error)
+            print(f"Telegram 查询回复失败（{error}），命令留待后续处理。", file=sys.stderr)
+            return False
+        state["telegram_query_ids"] = list(dict.fromkeys(answered + commands))[-100:]
+        store.save(state)
+        print("Telegram 已确认发送库存查询结果。", flush=True)
+    try:
+        telegram.acknowledge(offset)
+    except RequestFailed as error:
+        print(f"确认 Telegram 更新失败（{error}），下次会重新确认。", file=sys.stderr)
+    return True
+
+
+def run_monitor(config, *, poll_telegram=False):
     store = StateBranch()
     state = store.load()
     previous = deepcopy(state)
     filters = config[0]
     timestamp = now_utc()
     all_ok = True
+    results = []
     for provider, offers, error in collect(config):
+        results.append((provider, offers, error))
         report(provider, offers, error, filters)
         timestamp = now_utc()
         if error:
@@ -236,8 +271,21 @@ def run_monitor(config):
         state["telegram_retry_at"] = None
     if should_save(previous, state, timestamp):
         store.save(state)
-    notifications_ok = deliver(store, state, Telegram())
+    telegram = Telegram()
+    notifications_ok = deliver(store, state, telegram)
+    if poll_telegram and notifications_ok:
+        notifications_ok = reply_to_checks(store, state, telegram, results, filters)
     return 0 if all_ok and notifications_ok else 1
+
+
+def telegram_check(config):
+    telegram = Telegram()
+    results = list(collect(config))
+    for provider, offers, error in results:
+        report(provider, offers, error, config[0])
+    telegram.send(query_summary(results, config[0]))
+    print("Telegram 已确认发送库存查询结果。", flush=True)
+    return int(any(error for _, _, error in results))
 
 
 def check(config, provider, baseline=None):
@@ -273,13 +321,16 @@ def chat_ids():
 
 def main():
     parser = argparse.ArgumentParser(description="Baremetal Radar")
-    parser.add_argument("command", choices=("run", "check", "test-telegram", "chat-id"))
+    parser.add_argument("command", choices=("run", "check", "telegram-check", "test-telegram", "chat-id"))
     parser.add_argument("--config", type=Path, default=Path("radar.toml"))
     parser.add_argument("--provider", choices=PROVIDERS)
     parser.add_argument("--baseline-config", type=Path)
+    parser.add_argument("--poll-telegram", action="store_true", help="read /check messages during an inventory run")
     args = parser.parse_args()
     if (args.provider or args.baseline_config) and args.command != "check":
         parser.error("--provider 和 --baseline-config 只能与 check 一起使用")
+    if args.poll_telegram and args.command != "run":
+        parser.error("--poll-telegram 只能与 run 一起使用")
     try:
         if args.command == "test-telegram":
             Telegram().send("✅ <b>Telegram 已连通</b>\nBaremetal Radar 会在库存或价格有符合条件的变化时通知你。")
@@ -291,7 +342,9 @@ def main():
         if args.command == "check":
             baseline = load_config(args.baseline_config)[0] if args.baseline_config else None
             return check(config, args.provider, baseline)
-        return run_monitor(config)
+        if args.command == "telegram-check":
+            return telegram_check(config)
+        return run_monitor(config, poll_telegram=args.poll_telegram)
     except (RequestFailed, RuntimeError) as error:
         print(str(error), file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SubprocessError):

@@ -14,6 +14,8 @@ MESSAGE_LIMIT = 3800
 HTML_BYTES_LIMIT = 32768
 FIELD_LIMIT = 200
 BATCH_SEPARATOR = "\n\n──────────\n\n"
+QUERY_LIMIT = 3
+UPDATE_TYPES = ("message", "channel_post")
 
 
 def telegram_request(token, method, payload):
@@ -52,6 +54,44 @@ class Telegram:
                     raise
                 time.sleep(delay)
 
+    def check_requests(self):
+        updates = telegram_request(self.token, "getUpdates", {"allowed_updates": list(UPDATE_TYPES), "timeout": 0})
+        if not isinstance(updates, list) or any(
+            not isinstance(update, dict) or type(update.get("update_id")) is not int or update["update_id"] < 0
+            for update in updates
+        ):
+            raise RequestFailed("Telegram 返回了无法读取的更新")
+        if not updates:
+            return None, []
+
+        chat_id = int(self.chat_id)
+        username = None
+        matches = []
+        for update in updates:
+            message = update.get("message") or update.get("channel_post") or {}
+            sender_chat = (message.get("chat") or {}).get("id")
+            if type(sender_chat) is not int or sender_chat != chat_id:
+                continue
+            command = re.fullmatch(r"/check(?:@([a-z0-9_]+))?", (message.get("text") or "").strip(), re.IGNORECASE)
+            if command is None:
+                continue
+            addressed_to = command[1]
+            if addressed_to:
+                if username is None:
+                    bot = telegram_request(self.token, "getMe", {})
+                    username = bot.get("username") if isinstance(bot, dict) else None
+                    if not isinstance(username, str):
+                        raise RequestFailed("Telegram 未返回 Bot 用户名")
+                if addressed_to.casefold() != username.casefold():
+                    continue
+            matches.append(update["update_id"])
+        return max(update["update_id"] for update in updates) + 1, matches
+
+    def acknowledge(self, offset):
+        telegram_request(self.token, "getUpdates", {
+            "offset": offset, "allowed_updates": list(UPDATE_TYPES), "limit": 1, "timeout": 0,
+        })
+
 
 def money(value, currency):
     return f"{value // 100}.{value % 100:02d} {currency or '币种未公开'}" if value is not None else "未公开"
@@ -86,6 +126,45 @@ def storefront_link(url):
 def message_size(text):
     visible = unescape(re.sub(r"<[^>]+>", "", text))
     return len(visible.encode("utf-16-le")) // 2
+
+
+def query_summary(results, filters):
+    matches = []
+    coverage = []
+    successful = 0
+    for provider, offers, error in results:
+        name = PROVIDERS[provider]
+        if error:
+            coverage.append(f"{name} · 采集失败")
+            continue
+        successful += 1
+        eligible = [offer for offer in offers.values() if offer.stock in AVAILABLE and filters.matches(offer)]
+        coverage.append(f"{name} · {len(eligible)} 项")
+        matches.extend((name, offer) for offer in eligible)
+
+    lines = ["🔎 <b>当前库存查询</b>"]
+    if matches:
+        lines.append(f"符合当前筛选且可订购 · <b>{len(matches)} 项</b>")
+    elif not successful:
+        lines.append("本次厂商采集均未完成，当前库存待确认。")
+    elif successful < len(results):
+        lines.append("本次成功采集的来源暂无匹配报价，部分来源未能完成采集。")
+    else:
+        lines.append("当前没有符合筛选条件的可订购报价。")
+    lines.extend(("", *coverage))
+    matches.sort(key=lambda item: (
+        filters.priority_for(item[1].datacenter), item[1].monthly_cents, item[0], item[1].model, item[1].datacenter,
+    ))
+    for name, offer in matches[:QUERY_LIMIT]:
+        lines.extend((
+            "", f"<b>{field_text(name)} · {field_text(offer.model)}</b>",
+            f"{field_text(money(offer.monthly_cents, offer.currency))}/月 · "
+            f"{field_text(offer.datacenter)} · {STOCK_TEXT[offer.stock]}",
+            storefront_link(offer.url),
+        ))
+    if len(matches) > QUERY_LIMIT:
+        lines.extend(("", f"按地区优先级和月租展示前 {QUERY_LIMIT} 项。"))
+    return "\n".join(lines)
 
 
 def notification_text(state, notice):

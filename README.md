@@ -70,9 +70,16 @@ CPU 同时达到该档的 PassMark 单线程分和 CPU Mark 门槛后，使用�
 | --- | --- |
 | `telegram-test` | 发送一条测试消息，确认 Bot 可以发到目标会话。 |
 | `check` | 运行单元测试并读取三家厂商报价，查看入围数量和未达标原因。 |
+| `telegram-check` | 立即提交一次只读库存查询，把结果发到配置好的 Telegram 会话。 |
 | `monitor` | 更新 `state` 分支并发送库存通知。各厂商首次成功采集时，会通知当前入围的可订购报价。 |
 
 验证完成后，删除 `BAREMETAL_RADAR_SCHEDULE` 变量即可启用每五分钟一次的监控。需要暂停时，把它设回 `paused`。GitHub 会在默认分支执行定时工作流。[GitHub 定时工作流](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+### 主动查询库存
+
+在配置好的 Telegram 会话发送 `/check`。在群聊中，可以发送 `/check@你的Bot用户名`。下一次监控任务会读取命令，并用同一轮扫描回复各厂商的入围数量和按地区、月租排序的前三项。库存无变化也会回复。
+
+Telegram 命令随监控任务读取，等待时间取决于 GitHub 调度。需要跳过定时等待时，在 **Actions → Baremetal Radar → Run workflow** 选择 `telegram-check`。请使用专用 Bot，`/check` 轮询需要 Bot 未设置 webhook。[Telegram 获取更新](https://core.telegram.org/bots/api#getupdates)
 
 ## 状态、隐私和测试
 
